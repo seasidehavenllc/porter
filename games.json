@@ -1,0 +1,85 @@
+{
+  "at": "2026-12-14T14:06:43Z",
+  "games": [
+    {
+      "name": "faultline",
+      "address": "@skooby/faultline",
+      "standing": "admin",
+      "appId": "2840802e-dbf1-4933-a6f7-eed5d3fff67f",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "smash-fights",
+      "address": "@skooby/smash-fights",
+      "standing": "admin",
+      "appId": "25c5e19a-9bd0-4a9b-99fb-58ef910182ab",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "nightfall",
+      "address": "@skooby/nightfall",
+      "standing": "admin",
+      "appId": "baefef3c-b951-44c3-926c-790dbd6b4ff5",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "fivefold-sky-duels",
+      "address": "@skooby/fivefold-sky-duels",
+      "standing": "admin",
+      "appId": "5479bb30-26ae-4e2e-90be-69a2c20500e0",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "dead-street",
+      "address": "@skooby/dead-street",
+      "standing": "admin",
+      "appId": "041dbb94-487a-484a-8538-14d77adcf516",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "game-1",
+      "address": "@skooby/game-1",
+      "standing": "admin",
+      "appId": "554455eb-3afd-41bb-8fad-063cadbcc31d",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "aftershock",
+      "address": "@mattshumer/aftershock",
+      "standing": "viewer",
+      "appId": "a5d01457-e265-4406-a657-a1dfc8b286f1",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "town-square",
+      "address": "@@squaresrc/town-square",
+      "standing": "viewer",
+      "appId": "8049d823-bdc5-4ed0-ab4c-05f0e8f36fad",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "gta-vortex",
+      "address": "@yoxihy/gta-vortex",
+      "standing": "viewer",
+      "appId": "6518be13-3de6-446d-9d5f-4f0bfeb5e567",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "fernlight",
+      "address": "@jure/fernlight",
+      "standing": "viewer",
+      "appId": "19567dd0-5bf8-4770-a6a1-c9ed86140722",
+      "engine": "6.0",
+      "portable": true
+    }
+  ]
+}
