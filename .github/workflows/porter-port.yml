@@ -41,6 +41,18 @@ jobs:
           prefix=$(jq -r '.appIdPrefix // "com.porter"' porter.config.json)
           id="$prefix.$(printf '%s' "$REPO" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9')"
           node bin/porter.js port "$RUNNER_TEMP/game/$REPO" --out "$RUNNER_TEMP/out" --id "$id"
+      - name: When the port fails, keep the game's files in my private repository
+        # branch spawn-source of a private repository that is already there, so the failure can be read
+        if: failure() && inputs.private != false
+        env: { GH_TOKEN: "${{ secrets.PORTER_GH_TOKEN }}" }
+        run: |
+          export GH_TOKEN="$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')"
+          owner=$(gh api user --jq .login)
+          [ "$(gh api "repos/$owner/$REPO" --jq .private 2>/dev/null)" = "true" ] || { echo "no private $REPO: nothing kept"; exit 0; }
+          cd "$RUNNER_TEMP/game/$REPO" && rm -rf .git && git init -q -b spawn-source && git add -A
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "$GAME as Spawn has it"
+          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$owner/$REPO" spawn-source
+          echo "kept in $owner/$REPO, branch spawn-source"
       - name: Send it to my GitHub
         env: { PORTER_GH_TOKEN: "${{ secrets.PORTER_GH_TOKEN }}" }
         run: |
