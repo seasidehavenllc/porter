@@ -7,5 +7,14 @@
     "created": false,
     "changed": true,
     "at": "2026-12-16T16:17:30Z"
+  },
+  "@skooby/dead-street": {
+    "owner": "seasidehavenllc",
+    "name": "dead-street-spawn",
+    "url": "https://github.com/seasidehavenllc/dead-street-spawn",
+    "actions": "https://github.com/seasidehavenllc/dead-street-spawn/actions",
+    "created": false,
+    "changed": false,
+    "at": "2026-12-16T18:13:29Z"
   }
 }
