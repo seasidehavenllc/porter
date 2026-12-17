@@ -125,6 +125,15 @@ if (!Object.getOwnPropertyDescriptor(Function.prototype, 'wgsl')) Object.defineP
   }
 }
 
+function gameData(root) {
+  const out = {}
+  let total = 0
+  const skip = /^(package(-lock)?|tsconfig|jsconfig|capacitor\.config)\.json$/
+  const visit = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.name.startsWith('.') || e.name === 'node_modules') continue; const p = path.join(d, e.name); if (e.isDirectory()) visit(p); else if (p.endsWith('.json') && !skip.test(e.name)) { const st = fs.statSync(p); if (st.size > 256 * 1024 || total + st.size > 8 * 1024 * 1024) continue; total += st.size; out[path.relative(root, p).replace(/\\/g, '/')] = fs.readFileSync(p, 'utf8') } } }
+  visit(root)
+  return out
+}
+
 function ejectedShaders(root) {
   const out = []
   const visit = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.name.startsWith('.') || e.name === 'node_modules') continue; const p = path.join(d, e.name); if (e.isDirectory()) visit(p); else if (/\.m?js$/.test(p) && ejected(p) && /export\s+const\s+shader\b/.test(fs.readFileSync(p, 'utf8'))) out.push(p) } }
@@ -162,6 +171,8 @@ function game() {
         `export const ymls = ${JSON.stringify(yml.map((f) => [path.basename(f), fs.readFileSync(f, 'utf8')]))}`,
         `export const modules = [${js.map((f) => `[${JSON.stringify(rel(f))}, () => import(${JSON.stringify(f)})]`).join(',\n')}]`,
         // the ejected library files that carry a shader: what the renderer asks for a name nothing else gives
+        // the game's own data files (people's descriptions and the like), by their place in the game
+        `export const data = ${JSON.stringify(gameData(GAME))}`,
         `export const library = [${ejectedShaders(GAME).map((f) => `[${JSON.stringify(rel(f))}, () => import(${JSON.stringify(f)})]`).join(',\n')}]`,
       ].join('\n')
     },

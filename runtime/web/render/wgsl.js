@@ -172,6 +172,7 @@ fn unrotate_(v: vec3f, k: Thing) -> vec3f {
   let cx = cos(x); let sx = sin(x); p = vec3f(p.x, p.y * cx + p.z * sx, -p.y * sx + p.z * cx);
   let cz = cos(z); let sz = sin(z); return vec3f(p.x * cz + p.y * sz, -p.x * sz + p.y * cz, p.z);
 }
+fn boneRest_(k: Thing, i: u32) -> vec3f { let b = boneBase_(k); if (b < 0) { return restJoints_[min(i, 17u)]; } return bones_[u32(b) + 36u + i].xyz; }
 struct MotionSkin { at: vec3f, normal: vec3f }
 fn motionSize(k: Thing) -> f32 { return size_y(k) / 1.7; }
 fn motionSkin(p: vec3f, n: vec3f, b: vec4u, w: vec4f, k: Thing) -> MotionSkin {
@@ -183,7 +184,7 @@ fn motionSkin(p: vec3f, n: vec3f, b: vec4u, w: vec4f, k: Thing) -> MotionSkin {
     let wi = w[i]; if (wi <= 0.) { continue; }
     let bi = select(1u, b[i], b[i] < 18u);
     let q = boneTurnWorld_(k, bi);
-    at += wi * (boneAt(k, bi) + motionTurns(q, (rest - restJoints_[bi]) * boneBox_(k)));
+    at += wi * (boneAt(k, bi) + motionTurns(q, (rest - boneRest_(k, bi)) * boneBox_(k)));
     nn += wi * motionTurns(q, n);
     total += wi;
   }

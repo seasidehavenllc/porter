@@ -62,12 +62,16 @@ const rigs = new Map(), last = new WeakMap()
 // their skeleton is made in them too, and from what they are drawn as, players included
 let artBody = null
 export const ownArt = () => !!artBody
+// a person named by the place of their description in the game (people/vlad.json): its text, from the game's data
+let described = {}
+export function descriptions(data) { described = data && typeof data === 'object' ? data : {}; rigs.clear() }
+export const describe = (text) => (typeof text === 'string' && Object.prototype.hasOwnProperty.call(described, text) ? described[text] : text)
 export function bodyOfArt(numbers) { artBody = numbers && typeof numbers === 'object' ? numbers : null; rigs.clear() }
 export function rigOf(t) {
   const av = t.avatar || {}, raw = t.__raw || t, seen = last.get(raw), sy = t.size ? t.size[1] : 1.8
   if (seen && seen.p === av.person && seen.d === av.drawn && seen.y === sy && seen.pl === t.player) return seen.r
   const own = t.player != null && !av.person && !(artBody && av.drawn)
-  const text = own ? '' : typeof av.person === 'string' && av.person.trim().startsWith('{') ? av.person : av.drawn || ''
+  const text = own ? '' : typeof av.person === 'string' && av.person.trim().startsWith('{') ? av.person : describe(av.drawn) || ''
   const k = sy / 1.8
   const key = (own ? 'P' : text) + '|' + k
   let r = rigs.get(key)

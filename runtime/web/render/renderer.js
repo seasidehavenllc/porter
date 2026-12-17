@@ -6,7 +6,8 @@ import { emptySurfaces, loadSurfaces } from './surfaces.js'
 import { buildMesh, STRIDE, oklch, rotYXZ, Floats } from './geometry.js'
 import { world, having, time, Query } from '../../things.js'
 import { setSolids } from '../../physics.js'
-import { rigOf, bodyOfArt } from '../../lib/avatar/person.js'
+import { rigOf, bodyOfArt, descriptions, describe } from '../../lib/avatar/person.js'
+import { figure } from '../../lib/avatar/figure.js'
 import { attributes as LIB_ATTRS, material } from '../../lib/mesh.js'
 import * as voxelLib from '../../lib/avatar/voxel.js'
 import { bonesOf, BONE_FLOATS, qeuler } from './bones.js'
@@ -69,18 +70,38 @@ function cornerArt(art) {
 // The same art drawn by its own shader: its corners as it laid them, its motionSkin the porter's. Where its
 // shader asks for what only Spawn's frame has, the art is drawn as cornerArt does instead.
 function ownArt(art) {
+  const names = Object.keys(art.attributes), sizes = names.map((n) => formatComponents(art.attributes[n]))
+  const offset = {}; { let o = 3; names.forEach((n, i) => { offset[n] = o; o += sizes[i] }) }
   return {
     ...art,
     instead: cornerArt(art),
     mesh(m, lod, t) {
+      // the game's own art makes what it can: of that, its props (matter 229 and over: what is carried, a
+      // kit's casts) are kept; the person themself is the porter's figure of their description
+      const own = m.vertex, tag = offset.tone + 3, props = []
       m.table = () => null; m.dye = () => {}
+      m.vertex = (...a) => { props.push(a) }
       try { art.mesh(m, lod, t) } catch (e) { if (!ownArt.told) { ownArt.told = true; console.warn('porter: avatar/art: ' + (e?.message || e)) } }
+      m.vertex = own
+      for (let i = 0; i + 2 < props.length; i += 3) if ([0, 1, 2].every((q) => Math.round((props[i + q][tag] || 0) * 255) >= 229)) for (let q = 0; q < 3; q++) own(...props[i + q])
+      let P = null
+      try { P = JSON.parse(describe(t?.avatar?.drawn) || 'null') } catch { P = null }
+      if (P) {
+        const r = rigOf(t), k = r.box || 1, J = r.J.map((p) => p.map((x) => x / k))
+        for (const c of figure(P, J)) {
+          const f = { normal: [...c.normal, 1], tone: [...c.tone, c.matter / 255], tone2: [...c.tone, 0], uv: c.uv, bones: c.bones, weights: c.weights, more: [0, 0, 0, 0], cast: [0, 0, 0, 0], polish: [...c.smooth, 0], fit: [0, 0, 0, 0] }
+          const rest = []
+          names.forEach((n, i) => { const v = f[n] || []; for (let q = 0; q < sizes[i]; q++) rest.push(v[q] ?? 0) })
+          own(c.at[0] / 1.8, c.at[1] / 1.8 - 0.5, c.at[2] / 1.8, ...rest)
+        }
+      } else for (let i = 0; i < props.length; i++) if (Math.round((props[i][tag] || 0) * 255) < 229) own(...props[i])
       m.who = true
     },
   }
 }
 
-export async function createRenderer(canvasEl, { mods, libs = [], onError = () => {} }) {
+export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onError = () => {} }) {
+  descriptions(data)
   if (!navigator.gpu) throw new Error('WebGPU is not available in this browser')
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
   if (!adapter) throw new Error('No WebGPU adapter')

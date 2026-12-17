@@ -1,5 +1,5 @@
 // The porter's browser runtime: a Spawn game's files, unchanged, on the porter's engine.
-import { modules, worldYml, ymls, gameName, library } from 'virtual:game'
+import { modules, worldYml, ymls, gameName, library, data } from 'virtual:game'
 import { createEngine } from '../runtime/engine.js'
 import { createInputState, } from '../runtime/input.js'
 import { createBoxes } from '../runtime/web/boxes.js'
@@ -72,7 +72,7 @@ function renderProblem(m) {
 }
 let renderer = null
 const libs = (await Promise.all((library || []).map(([n, load]) => load().then((m) => [n, m], () => null)))).filter(Boolean)
-try { renderer = await createRenderer(canvasEl, { mods: engine.mods, libs, onError: renderProblem }) } catch (e) { renderProblem('could not start: ' + e.message) }
+try { renderer = await createRenderer(canvasEl, { mods: engine.mods, libs, data, onError: renderProblem }) } catch (e) { renderProblem('could not start: ' + e.message) }
 
 // Fixed 60 steps a second; boxes and input every frame.
 const DT = 1 / 60

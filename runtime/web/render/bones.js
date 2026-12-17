@@ -149,6 +149,8 @@ export function bonesOf(t, who, now, out, o) {
   }
   ground(who, P, Q, feet[1])
   for (let b = 0; b < BONES.length; b++) out.set([P[b][0], P[b][1], P[b][2], b === 0 ? who.box || 1 : 0, Q[b][0], Q[b][1], Q[b][2], Q[b][3]], o + b * 8)
+  const k = who.box || 1
+  for (let b = 0; b < BONES.length; b++) out.set([who.J[b][0] / k, who.J[b][1] / k, who.J[b][2] / k, 0], o + BONES.length * 8 + b * 4)
 }
 
 // Feet stay on the ground: a pose that would push a foot under the floor (a crouch held lower than
@@ -195,4 +197,5 @@ function ground(who, P, Q, floor) {
     for (const b of below(fb)) P[b] = [P[b][0] + dx, P[b][1] + dy, P[b][2] + dz]
   }
 }
-export const BONE_FLOATS = BONES.length * 8
+// per bone two vec4s posed, then per bone its rest joint (meters of a 1.8 m box) as a vec4
+export const BONE_FLOATS = BONES.length * 12
