@@ -316,14 +316,14 @@ jobs:
           plist=ios/App/App/Info.plist
           /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" $plist 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :ITSAppUsesNonExemptEncryption false" $plist
           # the clock and battery stay off the game's glass
-          /usr/libexec/PlistBuddy -c "Delete :UIStatusBarHidden" $plist 2>/dev/null; /usr/libexec/PlistBuddy -c "Add :UIStatusBarHidden bool true" $plist
-          /usr/libexec/PlistBuddy -c "Delete :UIViewControllerBasedStatusBarAppearance" $plist 2>/dev/null; /usr/libexec/PlistBuddy -c "Add :UIViewControllerBasedStatusBarAppearance bool false" $plist
+          /usr/libexec/PlistBuddy -c "Delete :UIStatusBarHidden" $plist 2>/dev/null || true; /usr/libexec/PlistBuddy -c "Add :UIStatusBarHidden bool true" $plist
+          /usr/libexec/PlistBuddy -c "Delete :UIViewControllerBasedStatusBarAppearance" $plist 2>/dev/null || true; /usr/libexec/PlistBuddy -c "Add :UIViewControllerBasedStatusBarAppearance bool false" $plist
 ${landscape ? `          # a game played sideways holds the glass sideways
           for key in UISupportedInterfaceOrientations "UISupportedInterfaceOrientations~ipad"; do
-            /usr/libexec/PlistBuddy -c "Delete :$key" $plist 2>/dev/null
+            /usr/libexec/PlistBuddy -c "Delete :$key" $plist 2>/dev/null || true
             /usr/libexec/PlistBuddy -c "Add :$key array" -c "Add :$key:0 string UIInterfaceOrientationLandscapeRight" -c "Add :$key:1 string UIInterfaceOrientationLandscapeLeft" $plist
           done
-          /usr/libexec/PlistBuddy -c "Delete :UIRequiresFullScreen" $plist 2>/dev/null; /usr/libexec/PlistBuddy -c "Add :UIRequiresFullScreen bool true" $plist
+          /usr/libexec/PlistBuddy -c "Delete :UIRequiresFullScreen" $plist 2>/dev/null || true; /usr/libexec/PlistBuddy -c "Add :UIRequiresFullScreen bool true" $plist
 ` : ''}          echo "VERSION=$(node -p "require('./package.json').version || '1.0.0'")" >> "$GITHUB_ENV"
           # the build number: 1, 2, 3, how many times this repository has built for iOS (Apple asks only that it grows)
           echo "BUILD=\${{ github.run_number }}" >> "$GITHUB_ENV"
