@@ -23,8 +23,8 @@
     "url": "https://github.com/seasidehavenllc/dead-street-spawn",
     "actions": "https://github.com/seasidehavenllc/dead-street-spawn-builds/actions",
     "created": false,
-    "changed": false,
+    "changed": true,
     "builds": "https://github.com/seasidehavenllc/dead-street-spawn-builds",
-    "at": "2026-12-17T15:03:17Z"
+    "at": "2026-12-17T15:04:33Z"
   }
 }
