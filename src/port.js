@@ -56,15 +56,6 @@ export function writeShells(out, { name, slug, id, rooms }) {
   write(path.join(out, 'server/Dockerfile'), 'FROM node:22-alpine\nWORKDIR /app\nCOPY package.json room.js ./\nRUN npm install --omit=dev\nENV PORT=8790\nEXPOSE 8790\nCMD ["node", "room.js"]\n')
   const pkgFile = path.join(out, 'package.json')
   const old = fs.existsSync(pkgFile) ? JSON.parse(fs.readFileSync(pkgFile, 'utf8')) : {}
-  // iOS builds once numbered by the date (yydddhhmm) are numbered 1, 2, 3 now. Apple takes no build lower than
-  // one it has for a version, so the version they were sent under steps on once: 1.4.0 to 1.4.1
-  const iosFile = path.join(out, '.github/workflows/ios.yml')
-  if (old.version && fs.existsSync(iosFile) && fs.readFileSync(iosFile, 'utf8').includes('%y%j%H%M')) {
-    const v = String(old.version).split('.').map((x) => parseInt(x, 10) || 0)
-    while (v.length < 3) v.push(0)
-    v[2]++
-    old.version = v.slice(0, 3).join('.')
-  }
   write(pkgFile, JSON.stringify({
     name: slug, productName: name, version: old.version || '1.0.0', private: true,
     main: 'electron/main.cjs',
