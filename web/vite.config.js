@@ -2,6 +2,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { makeCompiler, loadLocals } from './jswgsl.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const LIB = path.resolve(here, '../runtime/lib')
@@ -46,7 +47,8 @@ function gameFiles(root) {
       if (e.name.startsWith('.') || e.name === 'node_modules' || e.name === 'standalone') continue
       const p = path.join(dir, e.name)
       if (e.isDirectory()) visit(p)
-      else if (p.endsWith('.js')) js.push(p)
+      // a library file the game ejected stands in the library's place: it runs when something imports it, not as a part of the game
+      else if (p.endsWith('.js')) { if (!ejected(p)) js.push(p) }
       else if (dir === root && /\.ya?ml$/.test(e.name) && !/^world(\.config)?\.ya?ml$/.test(e.name)) yml.push(p)
     }
   }
@@ -54,30 +56,113 @@ function gameFiles(root) {
   return { js, yml }
 }
 
+const inside = (dir, f) => { const r = path.relative(dir, f); return !!r && !r.startsWith('..') && !path.isAbsolute(r) }
+// a game's copy of a library file: spawn eject writes "ejected from library/<name>.js" at its top
+const ejected = (f) => fs.existsSync(f) && /ejected from library\//.test(fs.readFileSync(f, 'utf8').slice(0, 600))
+// lib/<name>: the game's ejected copy, else the porter's own. spawn eject puts library/<name>.js at <name>.js,
+// a top-level library/<name>.mjs at lib/<name>.mjs, and a folder's own file at <name>/<last part of name>.js
+function libFile(name) {
+  name = name.replace(/\.m?js$/, '').replace(/^lib\//, '')
+  const last = name.split('/').pop()
+  for (const g of [name + '.js', name + '.mjs', 'lib/' + name + '.mjs', 'lib/' + name + '.js', name + '/' + last + '.js', name + '/' + last + '.mjs']) {
+    const f = path.join(GAME, g)
+    if (ejected(f)) return f
+  }
+  for (const f of [path.join(LIB, name + '.js'), path.join(LIB, name, 'index.js')]) if (fs.existsSync(f)) return f
+  return null
+}
+
+// a module a game's file asks for, as a path: what resolveId answers, without vite
+function resolveGame(id, importer) {
+  if (id.startsWith('lib/')) return libFile(id.slice(4))
+  if (!id.startsWith('.')) return null
+  const at = path.resolve(path.dirname(importer), id)
+  for (const c of [at, at + '.js', at + '.mjs']) if (fs.existsSync(c) && fs.statSync(c).isFile()) {
+    if (inside(LIB, importer) && inside(LIB, c)) { const n = path.relative(LIB, c).replace(/\\/g, '/').replace(/\.m?js$/, ''); for (const g of [n + '.js', n + '.mjs']) if (ejected(path.join(GAME, g))) return path.join(GAME, g) }
+    return c
+  }
+  if (inside(GAME, importer) && inside(GAME, at)) return libFile(path.relative(GAME, at).replace(/\\/g, '/').replace(/\.m?js$/, ''))
+  return null
+}
+
+// f.wgsl: each function of a game's that a shader lays, as the porter's compiler makes it (web/jswgsl.js)
+function wgslOfGame() {
+  let C = null, used = new Set(), files = []
+  return {
+    name: 'porter-wgsl',
+    async buildStart() {
+      const all = []
+      const visit = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.name.startsWith('.') || e.name === 'node_modules') continue; const p = path.join(d, e.name); if (e.isDirectory()) visit(p); else if (/\.m?js$/.test(p)) all.push(p) } }
+      visit(GAME)
+      used = new Set()
+      files = all
+      const text = new Map(all.map((f) => [f, fs.readFileSync(f, 'utf8')]))
+      for (const t of text.values()) for (const m of t.matchAll(/\b([A-Za-z_]\w*)\.wgsl\b/g)) used.add(m[1])
+      if (!used.size) { C = null; return }
+      C = makeCompiler({ resolve: resolveGame })
+      const defs = all.filter((f) => [...used].some((n) => new RegExp('\\b(function|const|let)\\s+' + n + '\\b').test(text.get(f))))
+      await loadLocals(defs, resolveGame, GAME)
+    },
+    resolveId(id) { if (id === 'virtual:porter-wgsl') return '\0virtual:porter-wgsl' },
+    // every f.wgsl, by f's name, before any of the game's files runs: f.wgsl reads it
+    load(id) {
+      if (id !== '\0virtual:porter-wgsl') return
+      const by = {}
+      if (C) for (const f of files) {
+        const F = C.read(f)
+        if (!F) continue
+        for (const [name, node] of F.decls) {
+          if (!used.has(name) || !/Function/.test(node.type)) continue
+          const r = C.wgslOf(f, name)
+          if (r?.error) { this.warn(`${path.relative(GAME, f)}: ${name}.wgsl: ${r.error}`); continue }
+          if (by[name] && by[name] !== r.text) this.warn(`two functions named ${name} lay different shaders; the first is kept`)
+          by[name] ??= r.text
+        }
+      }
+      return `const WGSL = ${JSON.stringify(by)};
+if (!Object.getOwnPropertyDescriptor(Function.prototype, 'wgsl')) Object.defineProperty(Function.prototype, 'wgsl', { configurable: true, get() { return WGSL[this.name] ?? '/* porter: ' + this.name + ' is no shader function */' } })`
+    },
+  }
+}
+
+function ejectedShaders(root) {
+  const out = []
+  const visit = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.name.startsWith('.') || e.name === 'node_modules') continue; const p = path.join(d, e.name); if (e.isDirectory()) visit(p); else if (/\.m?js$/.test(p) && ejected(p) && /export\s+const\s+shader\b/.test(fs.readFileSync(p, 'utf8'))) out.push(p) } }
+  visit(root)
+  return out
+}
+
 function game() {
   return {
     name: 'porter-game',
     enforce: 'pre',
-    resolveId(id) {
+    resolveId(id, importer) {
       if (id === 'virtual:game') return '\0virtual:game'
-      if (id.startsWith('lib/')) {
-        const name = id.slice(4)
-        for (const f of [path.join(LIB, name + '.js'), path.join(LIB, name, 'index.js')]) if (fs.existsSync(f)) return f
-        return '\0missing:' + id
+      if (id.startsWith('lib/')) return libFile(id.slice(4)) || '\0missing:' + id
+      // between the library and a game's ejected copies (spawn eject puts lib/<name> at <name>.js in the game):
+      // a library file's neighbour is the game's copy when it has one, and a copy's missing neighbour the library's
+      if (importer && id.startsWith('.') && !importer.startsWith('\0')) {
+        const at = path.resolve(path.dirname(importer), id)
+        const name = (dir) => path.relative(dir, at).replace(/\\/g, '/').replace(/\.m?js$/, '')
+        if (inside(LIB, importer) && inside(LIB, at)) { const n = name(LIB); for (const g of [n + '.js', n + '.mjs']) if (ejected(path.join(GAME, g))) return path.join(GAME, g) }
+        if (inside(GAME, importer) && inside(GAME, at) && !fs.existsSync(at) && !fs.existsSync(at + '.js') && !fs.existsSync(at + '.mjs')) return libFile(name(GAME)) || null
       }
     },
     load(id) {
       if (id.startsWith('\0missing:')) return `export default new Proxy(function(){},{get:()=>()=>{}});console.warn('porter: no library module ${id.slice(9)}')`
       if (id !== '\0virtual:game') return
       const { js, yml } = gameFiles(GAME)
-      const rel = (f) => path.relative(GAME, f).replace(/\\/g, '/').replace(/\.js$/, '')
+      const rel = (f) => path.relative(GAME, f).replace(/\\/g, '/').replace(/\.m?js$/, '')
       const cfg = fs.existsSync(path.join(GAME, 'world.config.yaml')) ? fs.readFileSync(path.join(GAME, 'world.config.yaml'), 'utf8') : ''
       const name = cfg.match(/^name:\s*(.+)$/m)?.[1]?.trim() || path.basename(GAME)
       return [
+        `import 'virtual:porter-wgsl'`,
         `export const gameName = ${JSON.stringify(name)}`,
         `export const worldYml = ${JSON.stringify(fs.readFileSync(path.join(GAME, 'world.yml'), 'utf8'))}`,
         `export const ymls = ${JSON.stringify(yml.map((f) => [path.basename(f), fs.readFileSync(f, 'utf8')]))}`,
         `export const modules = [${js.map((f) => `[${JSON.stringify(rel(f))}, () => import(${JSON.stringify(f)})]`).join(',\n')}]`,
+        // the ejected library files that carry a shader: what the renderer asks for a name nothing else gives
+        `export const library = [${ejectedShaders(GAME).map((f) => `[${JSON.stringify(rel(f))}, () => import(${JSON.stringify(f)})]`).join(',\n')}]`,
       ].join('\n')
     },
   }
@@ -87,9 +172,11 @@ const outDir = path.resolve(process.env.OUT || path.join(here, '../dist'))
 export default {
   root: here,
   base: './',
-  plugins: [game(), store(), rooms()],
+  plugins: [game(), wgslOfGame(), store(), rooms()],
   define: { __PORTER_ROOMS__: JSON.stringify(process.env.PORTER_ROOMS || '') },
   server: { fs: { allow: [GAME, path.resolve(here, '..')] } },
-  build: { outDir, emptyOutDir: true, target: 'es2022', chunkSizeWarningLimit: 4000, minify: process.env.PORTER_NOMINIFY ? false : undefined },
+  build: { outDir, emptyOutDir: true,
+    // a name a library file asks of a game's own file of the same name (Spawn's builds let that be undefined)
+    rolldownOptions: { shimMissingExports: true, output: { keepNames: true } }, target: 'es2022', chunkSizeWarningLimit: 4000, minify: process.env.PORTER_NOMINIFY ? false : undefined },
   optimizeDeps: { exclude: ['yaml'] },
 }

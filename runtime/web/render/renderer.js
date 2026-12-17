@@ -6,11 +6,11 @@ import { emptySurfaces, loadSurfaces } from './surfaces.js'
 import { buildMesh, STRIDE, oklch, rotYXZ, Floats } from './geometry.js'
 import { world, having, time, Query } from '../../things.js'
 import { setSolids } from '../../physics.js'
-import { rigOf } from '../../lib/avatar/person.js'
+import { rigOf, bodyOfArt } from '../../lib/avatar/person.js'
 import { attributes as LIB_ATTRS, material } from '../../lib/mesh.js'
 import * as voxelLib from '../../lib/avatar/voxel.js'
 import { bonesOf, BONE_FLOATS, qeuler } from './bones.js'
-import { PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix } from './wgsl.js'
+import { PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix, fixLogicMix, renameReserved, unreserved } from './wgsl.js'
 
 // the land: world-space cubes, each wearing the surface its voxel() names, else the land's dye
 const LAND_SHADER = `
@@ -25,7 +25,46 @@ const STD_LAYOUT = Object.entries(LIB_ATTRS).map(([name, format]) => ({ name, fo
 const STD_OFFSETS = { normal: 3, color: 6, emissive: 10, material: 14, uv: 18 }
 const BASE_FIELDS = 21 // at 4, size 3, rotation 3, color 3, tint 3, player 1, velocity 3, bones 1
 
-export async function createRenderer(canvasEl, { mods, onError = () => {} }) {
+// AN ART OF CORNERS, as Spawn's lib/avatar lays them (a game's avatar/art over its ejected library): each
+// corner rests on the person's body, its bones and their shares, its tone, and a 'when' for a face's pieces.
+// The porter draws them with its own skeleton and shader: each corner rides the bone with most of it, at rest
+// where it was made, and a piece of a face that stands only 'when' is left out. What Spawn's own frame paints
+// on them (folds, cloth that sways, a face's paint) is not drawn.
+const cornered = (art) => art && typeof art.mesh === 'function' && art.attributes && 'bones' in art.attributes && 'tone' in art.attributes && 'weights' in art.attributes
+function cornerArt(art) {
+  try { bodyOfArt(typeof art.body === 'function' ? art.body() : art.body) } catch { bodyOfArt(null) }
+  let at = 3
+  const fields = {}
+  for (const [n, f] of Object.entries(art.attributes)) { const c = formatComponents(f); fields[n] = at; at += c }
+  return {
+    ...voxelLib,
+    mesh(m, lod, t) {
+      const raw = []
+      const cap = { vertex: (...a) => { raw.push(a) }, table: () => null, dye() {}, instance() {}, builder: null }
+      try { art.mesh(cap, lod, t) } catch (e) { if (!cornerArt.told) { cornerArt.told = true; console.warn('porter: avatar/art: ' + (e?.message || e)) } return }
+      if (!raw.length) return
+      const r = rigOf(t), k = r.box || 1, J = r.J, H = 1.8
+      const N = fields.normal, T = fields.tone, T2 = fields.tone2, B = fields.bones, W = fields.weights
+      const vert = (a) => {
+        let bone = a[B] | 0, w = a[W] ?? 1
+        for (let i = 1; i < 4; i++) if ((a[W + i] ?? 0) > w) { w = a[W + i]; bone = a[B + i] | 0 }
+        if (!(bone >= 0 && bone < J.length)) bone = 1
+        const j = J[bone]
+        const p = [a[0] * H - j[0] / k, (a[1] + 0.5) * H - j[1] / k, a[2] * H - j[2] / k]
+        const n = [a[N] || 0, a[N + 1] || 0, a[N + 2] || 0], shade = 1 - 0.35 * (a[N + 3] || 0)
+        return [p[0], p[1], p[2], n[0], n[1], n[2], (a[T] ?? 0.5) * shade, (a[T + 1] ?? 0.5) * shade, (a[T + 2] ?? 0.5) * shade, 1, bone, 0, 0, 0]
+      }
+      for (let i = 0; i + 2 < raw.length; i += 3) {
+        const tri = [raw[i], raw[i + 1], raw[i + 2]]
+        if (tri.some((a) => Math.round((a[T2 + 3] || 0) * 255) >= 32)) continue
+        for (const a of tri) m.vertex(...vert(a))
+      }
+      m.who = true
+    },
+  }
+}
+
+export async function createRenderer(canvasEl, { mods, libs = [], onError = () => {} }) {
   if (!navigator.gpu) throw new Error('WebGPU is not available in this browser')
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
   if (!adapter) throw new Error('No WebGPU adapter')
@@ -39,7 +78,7 @@ export async function createRenderer(canvasEl, { mods, onError = () => {} }) {
   const report = (file, msg) => { problems.push([file, msg]); onError(`${file}: ${msg}`) }
 
   // ---- shader sources ------------------------------------------------------------------------------
-  const srcOf = (m) => (typeof m.shader === 'string' ? fixBitMix(m.shader.replace(/\bmainCamera\b/g, 'camera')) : '')
+  const srcOf = (m) => (typeof m.shader === 'string' ? renameReserved(fixLogicMix(fixBitMix(m.shader.replace(/\bmainCamera\b/g, 'camera')))) : '')
   const all = [...mods]
   const texts = [...all.map(([, m]) => srcOf(m)), srcOf(voxelLib)].filter(Boolean)
   const allIds = new Set(texts.join('\n').match(/[A-Za-z_]\w*/g) || [])
@@ -52,6 +91,14 @@ export async function createRenderer(canvasEl, { mods, onError = () => {} }) {
 
   const pool = collectShared(texts.map(fixText))
   const addPool = (text) => { for (const it of topLevel(text)) if (it.name && !pool.has(it.name)) pool.set(it.name, it) }
+  // the library files a game ejected: what their shaders say stands behind the game's and the porter's own,
+  // asked for by name when a shader reaches a name nothing else gives
+  const libPool = collectShared(libs.map(([, m]) => srcOf(m)).filter(Boolean).map(fixText))
+  const fromLibrary = (name) => {
+    if (!libPool.has(name) || pool.has(name)) return false
+    for (const it of closure(name, libPool)) if (!pool.has(it.name)) pool.set(it.name, { ...it })
+    return true
+  }
 
   // fields of things the shaders read: property_field(k), property_field_x(k)
   let slotSize = BASE_FIELDS
@@ -76,6 +123,13 @@ export async function createRenderer(canvasEl, { mods, onError = () => {} }) {
         const o = slotSize; slotSize += n
         parts.forEach((p, i) => { fieldWriters.push([o + i, (t) => num(t[name]?.[f]?.[i] ?? t[name]?.[f]?.[p])]); accessors.push(`fn ${id}_${p}(k: Thing) -> f32 { return F_(k, ${o + i}u); }`) })
         accessors.push(`fn ${id}(k: Thing) -> vec${n}f { return vec${n}f(${parts.map((_, i) => `F_(k, ${o + i}u)`).join(', ')}); }`)
+      } else if (/^\w+\[(\d+)\]$/.test(type)) {
+        // a list of numbers, read as name_field(k, i)
+        if (!want(id)) continue
+        const n = Math.min(Number(/\[(\d+)\]/.exec(type)[1]) || 1, 1024)
+        const o = slotSize; slotSize += n
+        for (let i = 0; i < n; i++) fieldWriters.push([o + i, (t) => num(t[name]?.[f]?.[i])])
+        accessors.push(`fn ${id}(k: Thing, i: u32) -> f32 { return F_(k, ${o}u + min(i, ${n - 1}u)); }`)
       } else if (want(id)) {
         const o = slotSize++
         if (type === 'thing') { fieldWriters.push([o, (t) => { const r = t[name]?.[f]; const s = r ? slotOf.get(r.__raw || r) : undefined; return s === undefined ? -1 : s /* none: -1, never thing 0 */ }]); accessors.push(`fn ${id}(k: Thing) -> Thing { return T_(F_(k, ${o}u)); }`) }
@@ -193,9 +247,11 @@ export async function createRenderer(canvasEl, { mods, onError = () => {} }) {
   }
 
   // ---- pipelines, one per drawn file ---------------------------------------------------------------------
-  const drawn = all.filter(([n, m]) => (typeof m.mesh === 'function' || typeof m.vertexCount === 'number') && 'schema' in m && n !== 'avatar' && !/\bfn overlay\s*\(/.test(typeof m.shader === 'string' ? m.shader : ''))
+  const drawn = all.filter(([n, m]) => !(n === 'avatar/art' && cornered(m)) && (typeof m.mesh === 'function' || typeof m.vertexCount === 'number') && 'schema' in m && n !== 'avatar' && !/\bfn overlay\s*\(/.test(typeof m.shader === 'string' ? m.shader : ''))
   // people: things with avatar, drawn by the game's avatar/art if it has one, else lib/avatar's own
-  const avatarArt = mods.get('avatar/art') || voxelLib
+  const gameArt = mods.get('avatar/art')
+  bodyOfArt(null)
+  const avatarArt = gameArt && cornered(gameArt) ? cornerArt(gameArt) : gameArt || voxelLib
   if (world.defs.has('avatar') || true) drawn.push(['avatar', avatarArt])
   const parts = new Map() // file -> part
   const stubbed = new Set() // names no file or library defines, given a zero
@@ -203,7 +259,7 @@ export async function createRenderer(canvasEl, { mods, onError = () => {} }) {
   async function makePipeline(name, mod, shaderText, fallback, tries) {
     const isStd = !mod.attributes || mod.attributes === LIB_ATTRS || JSON.stringify(mod.attributes) === JSON.stringify(LIB_ATTRS)
     const vertexCount = typeof mod.vertexCount === 'number' && typeof mod.mesh !== 'function' ? mod.vertexCount : 0
-    const layout = vertexCount ? [] : isStd ? STD_LAYOUT : Object.entries(mod.attributes).map(([n, f]) => ({ name: n, format: f }))
+    const layout = vertexCount ? [] : isStd ? STD_LAYOUT : Object.entries(mod.attributes).map(([n, f]) => ({ name: unreserved(n), format: f }))
     const { code, vars } = composeModule({ shaderText, pool, layout, vertexCount })
     const module = device.createShaderModule({ code })
     if (/[?&]gpudebug\b/.test(globalThis.location?.search || '')) console.log('porter storage ' + name + ' ' + (code.match(/var<storage/g) || []).length)
@@ -215,7 +271,18 @@ export async function createRenderer(canvasEl, { mods, onError = () => {} }) {
       let text = shaderText, fixedAny = false
       for (const e of errs) {
         const miss = /(?:unresolved (?:call target|value|identifier|function)|undeclared identifier|use of undeclared function) '(\w+)'/.exec(e.message)?.[1]
-        if (miss) { if (!pool.has(miss)) { stubbed.add(miss); addPool(`fn ${miss}(k: Thing) -> f32 { return 0.; }`) } fixedAny = true; continue }
+        if (miss) { if (!pool.has(miss) && !fromLibrary(miss)) { stubbed.add(miss); addPool(`fn ${miss}(k: Thing) -> f32 { return 0.; }`) } fixedAny = true; continue }
+        // a vec3 returned where a vec4 is wanted: the colour, opaque
+        if (/returned 'vec3<f32>', expected 'vec4<f32>'/.test(e.message)) {
+          const line = code.split('\n')[e.lineNum - 1] || ''
+          const m = /return\s+([^;]+);/.exec(line.slice(Math.max(0, e.linePos - 1))) || /return\s+([^;]+);/.exec(line)
+          if (m) {
+            const to = `return vec4f(${m[1]}, 1.);`
+            if (text.includes(m[0])) { text = text.replace(m[0], to); fixedAny = true; continue }
+            for (const it of pool.values()) if (it.text.includes(m[0])) { it.text = it.text.replace(m[0], to); fixedAny = true; break }
+            continue
+          }
+        }
         const nf = /operator ?! ?\((f32|i32|u32)\)/.exec(e.message) // Chrome: 'operator ! (f32)', Safari: 'operator !(f32)'
         if (nf) {
           const line = code.split('\n')[e.lineNum - 1] || ''

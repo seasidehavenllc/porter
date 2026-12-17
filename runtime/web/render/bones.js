@@ -1,7 +1,7 @@
 // World bones for a person each frame: the rest skeleton (who.J), turned and moved by lib/motion's
 // pose, placed at the thing (feet at the bottom of its size, turned by its rotation.y).
 // Out: per bone two vec4s, [x, y, z, 0] and a quaternion [x, y, z, w].
-import { PARENT, BONES, BI } from '../../lib/avatar/person.js'
+import { PARENT, BONES, BI, ownArt } from '../../lib/avatar/person.js'
 import { poseOf } from '../../lib/motion.js'
 
 const qmul = (a, b) => [
@@ -100,6 +100,26 @@ function gait(t, who, now, yaw, feet, pose, ms = 1) {
   const h = pose.get('hips') || { turn: [0, 0, 0], move: [0, 0, 0] }
   pose.set('hips', { turn: [h.turn[0], h.turn[1] + (w ? at(st, 6, g.phase) * w * df : 0), h.turn[2]], move: [h.move[0] + (sway + sx) / ms, h.move[1] + lift / ms, h.move[2] + sz / ms] })
 }
+// A person a game's own art draws, whose clips leave the arms alone (its people are moved by its
+// own engine where it was made): they stand with their arms down, swinging as they walk, and hold up
+// a drawn weapon where they look, a sidearm with the right hand alone.
+const ARMS = ['leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm']
+function stance(t, pose, g) {
+  if (ARMS.some((b) => pose.has(b))) return
+  const w = g ? g.w : 0, swing = w ? 0.38 * w * Math.sin(2 * Math.PI * g.phase) : 0
+  const s = t.sidearm, shown = s && !s.stowed ? Number(s.shown) || 0 : 0
+  // held low and ready, raised to the eye as it is aimed
+  const focus = Math.max(0, Math.min(1, Number(s?.focus) || 0)), up = focus * focus * (3 - 2 * focus)
+  const pitch = -0.8 * (1 - up) + up * Math.max(-1.2, Math.min(1.2, Number(s?.pitch) || 0))
+  if (shown > 0) {
+    put(pose, 'rightUpperArm', [0, 1.45, 0.785 + pitch]); put(pose, 'rightLowerArm', [0, 0.12 + 0.5 * (1 - up), 0])
+    if (shown === 8) { put(pose, 'leftUpperArm', [-swing, 0, 0.62]); put(pose, 'leftLowerArm', [0.25, 0, 0]) }
+    else { put(pose, 'leftUpperArm', [0, -1.0, -0.6 - pitch]); put(pose, 'leftLowerArm', [0, -0.9, 0]) }
+    return
+  }
+  put(pose, 'leftUpperArm', [-swing, 0, 0.62]); put(pose, 'rightUpperArm', [swing, 0, -0.62])
+  put(pose, 'leftLowerArm', [0.25 + Math.max(0, -swing) * 0.6, 0, 0]); put(pose, 'rightLowerArm', [0.25 + Math.max(0, swing) * 0.6, 0, 0])
+}
 const put = (pose, b, turn) => { const e = pose.get(b); pose.set(b, { turn: e ? [e.turn[0] + turn[0], e.turn[1] + turn[1], e.turn[2] + turn[2]] : turn, move: e ? e.move : [0, 0, 0] }) }
 
 export function bonesOf(t, who, now, out, o) {
@@ -110,6 +130,7 @@ export function bonesOf(t, who, now, out, o) {
   // a clip's moves are in the box's measure (1 is its height), as its p.ik targets are
   const ms = s ? s[1] : 1
   gait(t, who, now, yaw, feet, pose, ms)
+  if (ownArt()) stance(t, pose, gaits.get(t.__raw || t))
   const P = [], Q = []
   for (let b = 0; b < BONES.length; b++) {
     const e = pose.get(BONES[b])

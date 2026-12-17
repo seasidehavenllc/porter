@@ -58,10 +58,15 @@ export function joints(g, k = 1) {
 // The skeleton a thing's bones move: its person's (avatar.person, else what it is drawn as), or a
 // player's own rig when it has no person; scaled by the height of its box against 1.8 m.
 const rigs = new Map(), last = new WeakMap()
+// a game's own art whose people are made in its own proportions (its body(), times each person's):
+// their skeleton is made in them too, and from what they are drawn as, players included
+let artBody = null
+export const ownArt = () => !!artBody
+export function bodyOfArt(numbers) { artBody = numbers && typeof numbers === 'object' ? numbers : null; rigs.clear() }
 export function rigOf(t) {
   const av = t.avatar || {}, raw = t.__raw || t, seen = last.get(raw), sy = t.size ? t.size[1] : 1.8
   if (seen && seen.p === av.person && seen.d === av.drawn && seen.y === sy && seen.pl === t.player) return seen.r
-  const own = t.player != null && !av.person
+  const own = t.player != null && !av.person && !(artBody && av.drawn)
   const text = own ? '' : typeof av.person === 'string' && av.person.trim().startsWith('{') ? av.person : av.drawn || ''
   const k = sy / 1.8
   const key = (own ? 'P' : text) + '|' + k
@@ -69,6 +74,7 @@ export function rigOf(t) {
   if (!r) {
     let body = {}
     if (!own) try { body = (typeof text === 'string' ? JSON.parse(text || '{}') : text)?.body || {} } catch { body = {} }
+    if (!own && artBody) { const b = { ...body }; for (const [n, v] of Object.entries(artBody)) if (Number(v) > 0) b[n] = Number(v) * (Number(body[n]) > 0 ? Number(body[n]) : 1); body = b }
     if (rigs.size > 256) rigs.clear()
     { const g = own ? PLAYER : segments(body); rigs.set(key, (r = { J: joints(g, k), box: k })) }
   }

@@ -160,6 +160,38 @@ fn turnOf_(k: Thing) -> vec4f {
 }
 fn boneTurn(k: Thing, i: u32) -> vec4f { let b = boneBase_(k); if (b < 0) { return vec4f(0., 0., 0., 1.); } let t = turnOf_(k); return quatMul_(vec4f(-t.xyz, t.w), bones_[u32(b) + i * 2u + 1u]); }
 fn motionTurns(q: vec4f, v: vec3f) -> vec3f { let t = 2. * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
+// lib/motion's skin, the porter's: a point of a person's body at rest (box units, feet at y -.5, facing -z),
+// carried by its bones as they are posed this picture, back in the same units. The rest skeleton is a
+// player's own rig in a 1.8 m box.
+const restJoints_ = array<vec3f, 18>(vec3f(0, 0, 0), vec3f(0, 0.9834, 0), vec3f(0, 1.0957, 0), vec3f(0, 1.2531, 0), vec3f(0, 1.5341, 0), vec3f(0, 1.6304, 0), vec3f(-0.1771, 1.4122, 0), vec3f(-0.351, 1.2383, 0), vec3f(-0.5036, 1.0857, 0), vec3f(0.1771, 1.4122, 0), vec3f(0.351, 1.2383, 0), vec3f(0.5036, 1.0857, 0), vec3f(-0.1168, 0.9569, 0), vec3f(-0.1168, 0.5415, 0), vec3f(-0.1001, 0.0909, 0), vec3f(0.1168, 0.9569, 0), vec3f(0.1168, 0.5415, 0), vec3f(0.1001, 0.0909, 0));
+fn unrotate_(v: vec3f, k: Thing) -> vec3f {
+  let x = rotation_x(k); let y = rotation_y(k); let z = rotation_z(k);
+  let cy = cos(y); let sy = sin(y); var p = vec3f(v.x * cy - v.z * sy, v.y, v.x * sy + v.z * cy);
+  let cx = cos(x); let sx = sin(x); p = vec3f(p.x, p.y * cx + p.z * sx, -p.y * sx + p.z * cx);
+  let cz = cos(z); let sz = sin(z); return vec3f(p.x * cz + p.y * sz, -p.x * sz + p.y * cz, p.z);
+}
+struct Skinned_ { at: vec3f, normal: vec3f }
+fn motionSize(k: Thing) -> f32 { return size_y(k) / 1.7; }
+fn motionSkin(p: vec3f, n: vec3f, b: vec4u, w: vec4f, k: Thing) -> Skinned_ {
+  var s: Skinned_; s.at = p; s.normal = n;
+  if (boneBase_(k) < 0) { return s; }
+  let rest = vec3f(p.x, p.y + .5, p.z) * 1.8;
+  var at = vec3f(0.); var nn = vec3f(0.); var total = 0.;
+  for (var i = 0u; i < 4u; i++) {
+    let wi = w[i]; if (wi <= 0.) { continue; }
+    let bi = select(1u, b[i], b[i] < 18u);
+    let q = boneTurnWorld_(k, bi);
+    at += wi * (boneAt(k, bi) + motionTurns(q, (rest - restJoints_[bi]) * boneBox_(k)));
+    nn += wi * motionTurns(q, n);
+    total += wi;
+  }
+  if (total <= 0.) { return s; }
+  let world = at / total;
+  let size = max(abs(vec3f(size_x(k), size_y(k), size_z(k))), vec3f(1e-6));
+  s.at = unrotate_(world - vec3f(at_x(k), at_y(k), at_z(k)), k) / size;
+  s.normal = normalize(unrotate_(nn, k));
+  return s;
+}
 fn srgbIn_(c: vec3f) -> vec3f { return pow(max(c, vec3f(0.)), vec3f(2.2)); }
 fn faceView_(n: vec3f, at: vec3f) -> vec3f { let m = normalize(n); return select(-m, m, dot(m, camera.at - at) >= 0.); }
 fn meshTexel_(raw: u32, uv: vec2f) -> vec4f { return vec4f(1.); }
@@ -335,6 +367,39 @@ export function wgslType(format) {
 export function formatComponents(format) { const m = /x(\d)$/.exec(format); return m ? Number(m[1]) : 1 }
 
 // WGSL wants parentheses where bit operators meet arithmetic (a*3 ^ b): add them, as the game meant.
+// WGSL's reserved words, which a game's compiler let it use as names: each made name_r_ wherever it stands
+export const RESERVED = new Set('NULL Self abstract active alignas alignof as asm asm_fragment async attribute auto await become cast catch class co_await co_return co_yield coherent column_major common compile compile_fragment concept const_cast consteval constexpr constinit crate debugger decltype delete demote demote_to_helper do dynamic_cast enum explicit export extends extern external filter final finally friend from fxgroup get goto groupshared highp impl implements import inline instanceof interface layout lowp macro macro_rules match mediump meta mod module move mut mutable namespace new nil noexcept noinline nointerpolation non_coherent noncoherent noperspective null nullptr of operator package packoffset partition pass patch pixelfragment precise precision premerge priv protected pub public readonly ref regardless register reinterpret_cast require resource restrict self set shared sizeof smooth snorm static static_assert static_cast std subroutine super target template this thread_local throw trait try type typedef typeid typename typeof union unless unorm unsafe unsized use using varying virtual volatile wgsl where with writeonly yield'.split(' '))
+const RESERVED_RE = new RegExp(`(?<![\\w@])(${[...RESERVED].join('|')})(?!\\w)`, 'g')
+export const unreserved = (n) => (RESERVED.has(n) ? n + '_r_' : n)
+export function renameReserved(code) { return code.replace(RESERVED_RE, '$1_r_') }
+
+// && and || together, which WGSL wants bracketed: each run of && between ||s in brackets, as it binds
+export function fixLogicMix(code) {
+  if (!code.includes('||') || !code.includes('&&')) return code
+  const topOps = (s) => { const r = []; let d = 0; for (let i = 0; i < s.length - 1; i++) { const c = s[i]; if ('([{'.includes(c)) d++; else if (')]}'.includes(c)) d--; else if (d === 0 && (c === '|' || c === '&') && s[i + 1] === c) { r.push([i, c]); i++ } } return r }
+  const fixOne = (s) => {
+    const ops = topOps(s)
+    if (!ops.some(([, c]) => c === '|') || !ops.some(([, c]) => c === '&')) return s
+    const parts = []; let last = 0
+    for (const [i, c] of ops) if (c === '|') { parts.push(s.slice(last, i)); last = i + 2 }
+    parts.push(s.slice(last))
+    return parts.map((t) => (topOps(t).length ? t.replace(/^(\s*)(.*?)(\s*)$/s, '$1($2)$3') : t)).join('||')
+  }
+  const fixSpan = (s) => {
+    let d = 0, parts = [], last = 0
+    for (let i = 0; i < s.length; i++) { const c = s[i]; if ('([{'.includes(c)) d++; else if (')]}'.includes(c)) d = Math.max(0, d - 1); else if (c === ',' && d === 0) { parts.push(s.slice(last, i)); last = i + 1 } }
+    parts.push(s.slice(last))
+    return parts.map(fixOne).join(',')
+  }
+  const masks = []
+  let out = code, changed = true, guard = 0
+  while (changed && guard++ < 10000) { changed = false; out = out.replace(/\(([^()]*)\)/g, (m, inner) => { changed = true; masks.push('(' + fixSpan(inner) + ')'); return `\u0001${masks.length - 1}\u0002` }) }
+  out = out.split(/(;|\{|\}|(?<![=!<>])=(?!=)|\breturn\b)/).map((p) => (/^(;|\{|\}|=|return)$/.test(p) ? p : fixSpan(p))).join('')
+  let prev
+  do { prev = out; out = out.replace(/\u0001(\d+)\u0002/g, (_, i) => masks[i]) } while (out !== prev)
+  return out
+}
+
 export function fixBitMix(code) {
   if (!/[\^|&]/.test(code)) return code
   const isBit = (s, i) => {
