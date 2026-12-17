@@ -143,6 +143,9 @@ const IMPLIED = { avatar: ['motion'] }
 // Built-in properties with no shape of their own: boxes, players, lifetimes, cameras.
 const PLAIN = new Set(['style', 'class', 'text', 'children', 'press', 'scroll', 'player', 'ends', 'camera', 'passable'])
 
+// Properties the library gives, drawn and moved by the porter whether or not the game has a file for them.
+const LIBRARY = new Set(['avatar', 'motion'])
+
 const RESERVED = new Set(['__v', '__props', '__id', '__alive', '__name', 'then', 'toJSON'])
 
 // Every folder any property has been under ("physics" of "physics/body"): a read of t.name looks for a
@@ -192,7 +195,9 @@ function thingProxy(t) {
       return o[k]
     },
     set(o, k, v, recv) {
-      if (typeof k === 'string' && !RESERVED.has(k) && (world.defs.has(k) || BUILTIN[k] || PLAIN.has(k) || o.__props.has(k) || k.includes('/'))) {
+      // (a library's property, which no file of the game defines, counts as one too: a person given their avatar
+      // mid-game, as a street gives its people theirs as you come near, is drawn as one given it at the start)
+      if (typeof k === 'string' && !RESERVED.has(k) && (world.defs.has(k) || BUILTIN[k] || PLAIN.has(k) || LIBRARY.has(k) || o.__props.has(k) || k.includes('/'))) {
         setProp(recv, k, v)
         return true
       }
