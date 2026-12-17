@@ -6,7 +6,8 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 
 const STORE = process.env.PORTER_STORE || 'https://spawn.co/'
-const NAME = /cdn\/[A-Za-z0-9][A-Za-z0-9._\-]*\.(?:mp3|ogg|wav|png|jpg|jpeg|webp|gif|glb|gltf|ttf|otf|woff2?|json|zip|mp4|webm)/g
+// (a store name may have spaces in it: 'cdn/texture-dark charcoal worn ... asphalt.png.pbr.json')
+const NAME = /cdn\/[A-Za-z0-9][A-Za-z0-9._\- ]*\.(?:mp3|ogg|wav|png|jpg|jpeg|webp|gif|glb|gltf|ttf|otf|woff2?|json|zip|mp4|webm)/g
 
 export function cachePath(gameDir) {
   const slug = path.basename(path.resolve(gameDir)).replace(/[^\w.-]/g, '_')
@@ -54,7 +55,7 @@ export async function fetchAssets(gameDir, { log = console.log, concurrency = 8 
       const file = path.join(root, name)
       try {
         if (!fs.existsSync(file)) {
-          const bytes = await get(STORE + name)
+          const bytes = await get(STORE + encodeURI(name))
           if (name.endsWith('.pbr.json')) {
             // fetch the surface's maps, name them by content
             const j = JSON.parse(new TextDecoder().decode(bytes))
