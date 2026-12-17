@@ -102,14 +102,23 @@ const ringEl = document.createElement('div'), knobEl = document.createElement('d
 ringEl.style.cssText = 'position:fixed;display:none;pointer-events:none;z-index:1;border-radius:50%;box-sizing:border-box;border:3px solid rgba(214,251,68,.85);background:rgba(4,12,22,.35);box-shadow:0 0 0 2px rgba(2,8,16,.8)'
 knobEl.style.cssText = 'position:absolute;left:50%;top:50%;width:45%;height:45%;border-radius:50%;background:rgba(171,240,14,.7);box-shadow:0 0 0 2px rgba(2,8,16,.85);transform:translate(-50%,-50%)'
 ringEl.append(knobEl); document.body.append(ringEl)
+// A game that walks by a stick field but sets no ring of its own (the engine on Spawn draws one for it) gets
+// one where the walking thumb lands on the left half, while it is down (so no menu wears it)
+const ownStick = [...engine.mods.values()].some((m) => m && typeof m.schema === 'object' && Object.values(m.schema).includes('stick'))
+const RESTING = { x: 0.24, y: 0.27, radius: 0.13, alpha: 0.6 }
 function stickRing() {
-  if (!engine.mods.has('input/control') || !pointer.touch) return
-  let t = having('input/control').next().value
-  if (!t) t = spawn({ 'input/control': { x: -1 } })
-  const k = t['input/control'], st = input.stick
+  if (!pointer.touch) return
+  let k
+  if (engine.mods.has('input/control')) {
+    let t = having('input/control').next().value
+    if (!t) t = spawn({ 'input/control': { x: -1 } })
+    k = t['input/control']
+  } else if (ownStick) k = RESTING
+  else return
+  const st = input.stick
   input.ring = k.x >= 0 && k.radius > 0 ? { x: k.x, y: k.y, r: k.radius } : null
   k.dx = st?.dx || 0; k.dy = st?.dy || 0; k.tx = st?.tx || 0; k.ty = st?.ty || 0; k.by = st ? 1 : 0
-  if (!input.ring) { ringEl.style.display = 'none'; return }
+  if (!input.ring || (k === RESTING && !st)) { ringEl.style.display = 'none'; return }
   const s = Math.min(innerWidth, innerHeight), r = k.radius * s
   const cx = (k.x + k.dx) * s, cy = innerHeight - (k.y + k.dy) * s
   let kx = k.tx * s, ky = -k.ty * s; const n = Math.hypot(kx, ky); if (n > r) { kx *= r / n; ky *= r / n }

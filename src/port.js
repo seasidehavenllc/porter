@@ -39,7 +39,7 @@ export async function port(gameDir, opts = {}) {
   if (fs.existsSync(page)) fs.writeFileSync(page, fs.readFileSync(page, 'utf8').replace(/<title>[^<]*<\/title>/, `<title>${name.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)}</title>`))
 
   log('4/4 app shells: Steam (Electron), Android and iOS (Capacitor), the room server, GitHub builds')
-  writeShells(out, { name, slug, id, rooms: opts.rooms })
+  writeShells(out, { name, slug, id, rooms: opts.rooms, landscape: turnsSideways(game) })
   // the game's own code, as made on Spawn, kept beside its port
   fs.rmSync(path.join(out, 'game'), { recursive: true, force: true })
   fs.cpSync(game, path.join(out, 'game'), { recursive: true, filter: (f) => !/[\\/](\.git|node_modules|standalone)([\\/]|$)/.test(path.relative(game, f) ? '/' + path.relative(game, f) : '') })
@@ -49,7 +49,22 @@ export async function port(gameDir, opts = {}) {
 
 function write(f, text) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text) }
 
-export function writeShells(out, { name, slug, id, rooms }) {
+// A game that turns its own picture sideways on an upright glass (rotate(90deg)) is played sideways: its app
+// holds the glass that way, so the picture and the touches on it agree
+function turnsSideways(game) {
+  const seen = (d, depth = 0) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      if (e.name.startsWith('.') || e.name === 'node_modules' || e.name === 'standalone') continue
+      const p = path.join(d, e.name)
+      if (e.isDirectory()) { if (depth < 3 && seen(p, depth + 1)) return true }
+      else if (e.name.endsWith('.js') && /rotate\(90deg\)/.test(fs.readFileSync(p, 'utf8'))) return true
+    }
+    return false
+  }
+  try { return seen(game) } catch { return false }
+}
+
+export function writeShells(out, { name, slug, id, rooms, landscape = false }) {
   // multiplayer: the room server, to run anywhere node runs
   write(path.join(out, 'server/room.js'), fs.readFileSync(path.join(PORTER, 'server/room.js'), 'utf8'))
   write(path.join(out, 'server/package.json'), JSON.stringify({ name: slug + '-rooms', private: true, type: 'module', scripts: { start: 'node room.js' }, dependencies: { ws: '^8.18.0' } }, null, 2) + '\n')
@@ -115,7 +130,7 @@ public struct CapacitorView: UIViewControllerRepresentable {
 // SwiftUI asks its own view, not the one inside, whether the edges are the game's.
 struct GameGlass: ViewModifier {
     func body(content: Content) -> some View {
-        content.defersSystemGestures(on: .all).persistentSystemOverlays(.hidden)
+        content.statusBarHidden(true).defersSystemGestures(on: .all).persistentSystemOverlays(.hidden)
     }
 }
 `)
@@ -141,7 +156,7 @@ app.on('window-all-closed', () => app.quit())
 `)
   write(path.join(out, 'steam/app_build.vdf'), `"AppBuild"\n{\n\t"AppID" "YOUR_APP_ID"\n\t"Desc" "${name} build"\n\t"ContentRoot" "../release/"\n\t"BuildOutput" "./output/"\n\t"Depots"\n\t{\n\t\t"YOUR_WINDOWS_DEPOT_ID" "depot_windows.vdf"\n\t}\n}\n`)
   write(path.join(out, 'steam/depot_windows.vdf'), `"DepotBuild"\n{\n\t"DepotID" "YOUR_WINDOWS_DEPOT_ID"\n\t"FileMapping"\n\t{\n\t\t"LocalPath" "win-unpacked/*"\n\t\t"DepotPath" "."\n\t\t"Recursive" "1"\n\t}\n}\n`)
-  writeWorkflows(out, { name, slug })
+  writeWorkflows(out, { name, slug, landscape })
   write(path.join(out, '.gitignore'), 'node_modules\nrelease\nandroid/app/build\n*.keystore\nkeystore.properties\n')
   write(path.join(out, 'README.md'), `# ${name}, ported
 
@@ -188,7 +203,7 @@ and capacitor.config.json before the first store upload, since stores fix it for
 
 // GitHub Actions in the game's repository: an Android APK and desktop builds on every push, the
 // web version on GitHub Pages when asked. Their results are under the repository's Actions tab.
-export function writeWorkflows(out, { name, slug }) {
+export function writeWorkflows(out, { name, slug, landscape = false }) {
   const wf = (f, text) => write(path.join(out, '.github/workflows', f), MARK + '\n' + text)
   wf('android.yml', `# ${name} for Android: a debug APK on every push (Actions > Android > the run > Artifacts).
 name: Android
@@ -208,7 +223,9 @@ jobs:
         env: { ELECTRON_SKIP_BINARY_DOWNLOAD: 1 }
       - run: "[ -d android ] || npx cap add android"
       - run: npx cap sync android
-      - run: cd android && ./gradlew assembleDebug --no-daemon
+${landscape ? `      # a game played sideways holds the glass sideways
+      - run: grep -q screenOrientation android/app/src/main/AndroidManifest.xml || sed -i 's/<activity /<activity android:screenOrientation="sensorLandscape" /' android/app/src/main/AndroidManifest.xml
+` : ''}      - run: cd android && ./gradlew assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: ${slug}-android
@@ -298,7 +315,16 @@ jobs:
         run: |
           plist=ios/App/App/Info.plist
           /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" $plist 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :ITSAppUsesNonExemptEncryption false" $plist
-          echo "VERSION=$(node -p "require('./package.json').version || '1.0.0'")" >> "$GITHUB_ENV"
+          # the clock and battery stay off the game's glass
+          /usr/libexec/PlistBuddy -c "Delete :UIStatusBarHidden" $plist 2>/dev/null; /usr/libexec/PlistBuddy -c "Add :UIStatusBarHidden bool true" $plist
+          /usr/libexec/PlistBuddy -c "Delete :UIViewControllerBasedStatusBarAppearance" $plist 2>/dev/null; /usr/libexec/PlistBuddy -c "Add :UIViewControllerBasedStatusBarAppearance bool false" $plist
+${landscape ? `          # a game played sideways holds the glass sideways
+          for key in UISupportedInterfaceOrientations "UISupportedInterfaceOrientations~ipad"; do
+            /usr/libexec/PlistBuddy -c "Delete :$key" $plist 2>/dev/null
+            /usr/libexec/PlistBuddy -c "Add :$key array" -c "Add :$key:0 string UIInterfaceOrientationLandscapeRight" -c "Add :$key:1 string UIInterfaceOrientationLandscapeLeft" $plist
+          done
+          /usr/libexec/PlistBuddy -c "Delete :UIRequiresFullScreen" $plist 2>/dev/null; /usr/libexec/PlistBuddy -c "Add :UIRequiresFullScreen bool true" $plist
+` : ''}          echo "VERSION=$(node -p "require('./package.json').version || '1.0.0'")" >> "$GITHUB_ENV"
           # the build number: 1, 2, 3, how many times this repository has built for iOS (Apple asks only that it grows)
           echo "BUILD=\${{ github.run_number }}" >> "$GITHUB_ENV"
       - name: Build (unsigned)
