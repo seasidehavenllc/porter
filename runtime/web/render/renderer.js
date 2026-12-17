@@ -30,6 +30,8 @@ const BASE_FIELDS = 21 // at 4, size 3, rotation 3, color 3, tint 3, player 1, v
 // The porter draws them with its own skeleton and shader: each corner rides the bone with most of it, at rest
 // where it was made, and a piece of a face that stands only 'when' is left out. What Spawn's own frame paints
 // on them (folds, cloth that sways, a face's paint) is not drawn.
+// every attribute is sent as 32-bit numbers, whatever size the game named: a shader sees the same values
+const wide = (f) => { const m = /^(unorm|snorm|float|uint|sint)\d+(x\d)?$/.exec(f); return m ? (m[1] === 'uint' ? 'uint32' : m[1] === 'sint' ? 'sint32' : 'float32') + (m[2] || '') : f }
 const cornered = (art) => art && typeof art.mesh === 'function' && art.attributes && 'bones' in art.attributes && 'tone' in art.attributes && 'weights' in art.attributes
 function cornerArt(art) {
   try { bodyOfArt(typeof art.body === 'function' ? art.body() : art.body) } catch { bodyOfArt(null) }
@@ -59,6 +61,20 @@ function cornerArt(art) {
         if (tri.some((a) => Math.round((a[T2 + 3] || 0) * 255) >= 32)) continue
         for (const a of tri) m.vertex(...vert(a))
       }
+      m.who = true
+    },
+  }
+}
+
+// The same art drawn by its own shader: its corners as it laid them, its motionSkin the porter's. Where its
+// shader asks for what only Spawn's frame has, the art is drawn as cornerArt does instead.
+function ownArt(art) {
+  return {
+    ...art,
+    instead: cornerArt(art),
+    mesh(m, lod, t) {
+      m.table = () => null; m.dye = () => {}
+      try { art.mesh(m, lod, t) } catch (e) { if (!ownArt.told) { ownArt.told = true; console.warn('porter: avatar/art: ' + (e?.message || e)) } }
       m.who = true
     },
   }
@@ -116,20 +132,30 @@ export async function createRenderer(canvasEl, { mods, libs = [], onError = () =
     if (!sch || typeof sch !== 'object') continue
     for (const [f, type] of Object.entries(sch)) {
       const id = `${base}_${f}`
-      if (/^vec([234])/.test(type)) {
+      if (/^vec([234])f?$/.test(type)) {
         const n = Number(type[3])
         const parts = ['x', 'y', 'z', 'w'].slice(0, n)
         if (!parts.some((p) => want(`${id}_${p}`)) && !want(id)) continue
         const o = slotSize; slotSize += n
         parts.forEach((p, i) => { fieldWriters.push([o + i, (t) => num(t[name]?.[f]?.[i] ?? t[name]?.[f]?.[p])]); accessors.push(`fn ${id}_${p}(k: Thing) -> f32 { return F_(k, ${o + i}u); }`) })
         accessors.push(`fn ${id}(k: Thing) -> vec${n}f { return vec${n}f(${parts.map((_, i) => `F_(k, ${o + i}u)`).join(', ')}); }`)
+      } else if (type === 'range') {
+        // a range: its value, min and max, read as name_field_value(k) and so on
+        for (const part of ['value', 'min', 'max']) {
+          if (!want(`${id}_${part}`) && !(part === 'value' && want(id))) continue
+          const o = slotSize++
+          fieldWriters.push([o, (t) => { const r = t[name]?.[f]; return num(typeof r === 'object' && r ? r[part] : part === 'value' ? r : 0) }])
+          accessors.push(`fn ${id}_${part}(k: Thing) -> f32 { return F_(k, ${o}u); }`)
+          if (part === 'value' && want(id)) accessors.push(`fn ${id}(k: Thing) -> f32 { return F_(k, ${o}u); }`)
+        }
       } else if (/^\w+\[(\d+)\]$/.test(type)) {
-        // a list of numbers, read as name_field(k, i)
+        // a list of numbers or vectors, read as name_field(k, i)
         if (!want(id)) continue
-        const n = Math.min(Number(/\[(\d+)\]/.exec(type)[1]) || 1, 1024)
-        const o = slotSize; slotSize += n
-        for (let i = 0; i < n; i++) fieldWriters.push([o + i, (t) => num(t[name]?.[f]?.[i])])
-        accessors.push(`fn ${id}(k: Thing, i: u32) -> f32 { return F_(k, ${o}u + min(i, ${n - 1}u)); }`)
+        const n = Math.min(Number(/\[(\d+)\]/.exec(type)[1]) || 1, 1024), w = /^vec([234])/.test(type) ? Number(type[3]) : 1
+        const o = slotSize; slotSize += n * w
+        for (let i = 0; i < n; i++) for (let c = 0; c < w; c++) fieldWriters.push([o + i * w + c, (t) => { const e = t[name]?.[f]?.[i]; return num(w === 1 ? e : e?.[c] ?? e?.['xyzw'[c]]) }])
+        const at = (c) => `F_(k, ${o + c}u + min(i, ${n - 1}u) * ${w}u)`
+        accessors.push(w === 1 ? `fn ${id}(k: Thing, i: u32) -> f32 { return ${at(0)}; }` : `fn ${id}(k: Thing, i: u32) -> vec${w}f { return vec${w}f(${Array.from({ length: w }, (_, c) => at(c)).join(', ')}); }`)
       } else if (want(id)) {
         const o = slotSize++
         if (type === 'thing') { fieldWriters.push([o, (t) => { const r = t[name]?.[f]; const s = r ? slotOf.get(r.__raw || r) : undefined; return s === undefined ? -1 : s /* none: -1, never thing 0 */ }]); accessors.push(`fn ${id}(k: Thing) -> Thing { return T_(F_(k, ${o}u)); }`) }
@@ -251,27 +277,48 @@ export async function createRenderer(canvasEl, { mods, libs = [], onError = () =
   // people: things with avatar, drawn by the game's avatar/art if it has one, else lib/avatar's own
   const gameArt = mods.get('avatar/art')
   bodyOfArt(null)
-  const avatarArt = gameArt && cornered(gameArt) ? cornerArt(gameArt) : gameArt || voxelLib
+  const avatarArt = gameArt && cornered(gameArt) ? ownArt(gameArt) : gameArt || voxelLib
   if (world.defs.has('avatar') || true) drawn.push(['avatar', avatarArt])
   const parts = new Map() // file -> part
   const stubbed = new Set() // names no file or library defines, given a zero
+  const swapped = new Set() // the porter's own functions the game's library stands in for
   const materialText = fixText(material())
   async function makePipeline(name, mod, shaderText, fallback, tries) {
     const isStd = !mod.attributes || mod.attributes === LIB_ATTRS || JSON.stringify(mod.attributes) === JSON.stringify(LIB_ATTRS)
     const vertexCount = typeof mod.vertexCount === 'number' && typeof mod.mesh !== 'function' ? mod.vertexCount : 0
     const layout = vertexCount ? [] : isStd ? STD_LAYOUT : Object.entries(mod.attributes).map(([n, f]) => ({ name: unreserved(n), format: f }))
-    const { code, vars } = composeModule({ shaderText, pool, layout, vertexCount })
+    const composed = composeModule({ shaderText, pool, layout, vertexCount }), vars = composed.vars
+    // a slope (dpdx) asked for under an 'if' is allowed, as the game's own compiler allowed it
+    const code = 'diagnostic(off, derivative_uniformity);\n' + composed.code
     const module = device.createShaderModule({ code })
     if (/[?&]gpudebug\b/.test(globalThis.location?.search || '')) console.log('porter storage ' + name + ' ' + (code.match(/var<storage/g) || []).length)
     const info = await module.getCompilationInfo()
     const errs = info.messages.filter((m) => m.type === 'error')
     // fixes for what the game's own compiler allowed: '!x' on a number means x == 0; a name no
     // file defines gets a zero. Each fix is applied where the line lives: the file or a shared item.
-    if (errs.length && (tries || 0) < 16) {
+    if (errs.length && (tries || 0) < 40) {
       let text = shaderText, fixedAny = false
       for (const e of errs) {
         const miss = /(?:unresolved (?:call target|value|identifier|function)|undeclared identifier|use of undeclared function) '(\w+)'/.exec(e.message)?.[1]
-        if (miss) { if (!pool.has(miss) && !fromLibrary(miss)) { stubbed.add(miss); addPool(`fn ${miss}(k: Thing) -> f32 { return 0.; }`) } fixedAny = true; continue }
+        if (miss) {
+          // a value no file defines: a frame's question (isEye, isDepth_) is no; any other value, zero
+          const value = /unresolved value/.test(e.message)
+          if (!pool.has(miss) && !fromLibrary(miss)) { stubbed.add(miss); addPool(value ? `const ${miss} = ${/^is[A-Z]/.test(miss) ? 'false' : '0.'};` : `fn ${miss}(k: Thing) -> f32 { return 0.; }`) }
+          fixedAny = true; continue
+        }
+        // a call that does not fit the porter's own function of that name, where the game's ejected library
+        // has its own: the library's is the one the game was written for
+        const unfit = /(?:type mismatch for argument \d+ in call to|too (?:many|few) arguments in call to) '(\w+)'/.exec(e.message)
+        if (unfit && libPool.has(unfit[1]) && pool.get(unfit[1])?.text !== libPool.get(unfit[1]).text && !swapped.has(unfit[1])) {
+          swapped.add(unfit[1]); pool.delete(unfit[1]); fromLibrary(unfit[1]); fixedAny = true; continue
+        }
+        // a name no file defines, called with more than the thing: its zero takes numbers after it
+        const more = /too many arguments in call to '(\w+)', expected 1, got (\d+)/.exec(e.message)
+        if (more && stubbed.has(more[1])) {
+          const extra = Array.from({ length: Number(more[2]) - 1 }, (_, i) => `, a${i}: u32`).join('')
+          for (const it of topLevel(`fn ${more[1]}(k: Thing${extra}) -> f32 { return 0.; }`)) pool.set(it.name, it)
+          fixedAny = true; continue
+        }
         // a vec3 returned where a vec4 is wanted: the colour, opaque
         if (/returned 'vec3<f32>', expected 'vec4<f32>'/.test(e.message)) {
           const line = code.split('\n')[e.lineNum - 1] || ''
@@ -306,8 +353,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], onError = () =
     const blend = P.blend
     const floats = vertexCount ? 0 : 3 + layout.reduce((s, a) => s + formatComponents(a.format), 0)
     let off = 3
-    const attrs = vertexCount ? [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] : [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, ...layout.map((a, i) => { const r = { shaderLocation: i + 1, offset: off * 4, format: a.format }; off += formatComponents(a.format); return r })]
-    if (vertexCount) layout.forEach((a, i) => attrs.push({ shaderLocation: i + 1, offset: 0, format: a.format }))
+    const attrs = vertexCount ? [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] : [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, ...layout.map((a, i) => { const r = { shaderLocation: i + 1, offset: off * 4, format: wide(a.format) }; off += formatComponents(a.format); return r })]
+    if (vertexCount) layout.forEach((a, i) => attrs.push({ shaderLocation: i + 1, offset: 0, format: wide(a.format) }))
     const pipeline = await device.createRenderPipelineAsync({
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout0, g1.layout] }),
       vertex: { module, entryPoint: 'vs_', buffers: [{ arrayStride: vertexCount ? 0 : (isStd ? STRIDE : floats) * 4, attributes: attrs }, { arrayStride: 8, stepMode: 'instance', attributes: [{ shaderLocation: 15, offset: 0, format: 'uint32x2' }] }] },
@@ -321,6 +368,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], onError = () =
     const own = srcOf(mod)
     try { parts.set(name, await makePipeline(name, mod, own ? fixText(own) : materialText, false)) } catch (e) {
       report(name, 'shader: ' + e.message.slice(0, 400))
+      if (mod.instead) { const i = drawn.findIndex(([n]) => n === name); if (i >= 0) drawn[i] = [name, mod.instead]; return prepare(name, mod.instead) }
       if (mod.vertexCount && typeof mod.mesh !== 'function') { parts.set(name, null); return }
       try { parts.set(name, await makePipeline(name, { ...mod, attributes: LIB_ATTRS }, materialText, true)) } catch (e2) { report(name, 'fallback: ' + e2.message.slice(0, 300)); parts.set(name, null) }
     }

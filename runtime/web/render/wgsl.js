@@ -118,6 +118,8 @@ fn velocity_x(k: Thing) -> f32 { return F_(k, 17u); }
 fn velocity_y(k: Thing) -> f32 { return F_(k, 18u); }
 fn velocity_z(k: Thing) -> f32 { return F_(k, 19u); }
 fn me() -> f32 { return camera.me; }
+// a picture of depth alone (a shadow's) asks less of a shader: the porter draws every picture in full
+const isDepth_ = false;
 fn has(t: Thing) -> bool { return t.slot != 0xffffffffu; }
 fn same(a: Thing, b: Thing) -> bool { return a.slot == b.slot; }
 fn rotate(v: vec3f, k: Thing) -> vec3f {
@@ -170,10 +172,10 @@ fn unrotate_(v: vec3f, k: Thing) -> vec3f {
   let cx = cos(x); let sx = sin(x); p = vec3f(p.x, p.y * cx + p.z * sx, -p.y * sx + p.z * cx);
   let cz = cos(z); let sz = sin(z); return vec3f(p.x * cz + p.y * sz, -p.x * sz + p.y * cz, p.z);
 }
-struct Skinned_ { at: vec3f, normal: vec3f }
+struct MotionSkin { at: vec3f, normal: vec3f }
 fn motionSize(k: Thing) -> f32 { return size_y(k) / 1.7; }
-fn motionSkin(p: vec3f, n: vec3f, b: vec4u, w: vec4f, k: Thing) -> Skinned_ {
-  var s: Skinned_; s.at = p; s.normal = n;
+fn motionSkin(p: vec3f, n: vec3f, b: vec4u, w: vec4f, k: Thing) -> MotionSkin {
+  var s: MotionSkin; s.at = p; s.normal = n;
   if (boneBase_(k) < 0) { return s; }
   let rest = vec3f(p.x, p.y + .5, p.z) * 1.8;
   var at = vec3f(0.); var nn = vec3f(0.); var total = 0.;
@@ -249,7 +251,12 @@ export function paintedFn(litFields) {
   const have = new Set(litFields.map((f) => f.name))
   const set = ['color', 'at', 'normal', 'roughness', 'metalness', 'emissive', 'alpha'].filter((n) => have.has(n)).map((n) => `s.${n} = p.${n};`).join(' ')
   return `struct Painted_ { color: vec3f, at: vec3f, normal: vec3f, roughness: f32, metalness: f32, emissive: vec3f, alpha: f32, solid: bool }
-fn litOf_(p: Painted_) -> Lit { var s: Lit; ${set} return s; }`
+// a fragment may say how much of the sky reaches it (occlusion) and how its flesh lets light through
+// (soft_): the porter darkens its color by the first and lets the second be
+var<private> occlusion_: f32 = 1.;
+fn occlusion(a: f32) { occlusion_ = clamp(a, 0., 1.); }
+fn soft_(a: f32, tone: vec3f) { }
+fn litOf_(p: Painted_) -> Lit { var s: Lit; ${set}${have.has('color') ? ' s.color = s.color * occlusion_;' : ''} return s; }`
 }
 
 // ---- shared declarations from every shader string --------------------------------------------------
