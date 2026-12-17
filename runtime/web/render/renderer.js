@@ -326,32 +326,33 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     const errs = info.messages.filter((m) => m.type === 'error')
     // fixes for what the game's own compiler allowed: '!x' on a number means x == 0; a name no
     // file defines gets a zero. Each fix is applied where the line lives: the file or a shared item.
-    if (errs.length && (tries || 0) < 40) {
+    if (errs.length && (tries || 0) < 120) { // (Safari tells one error a compile, so as many tries as there are fixes)
       let text = shaderText, fixedAny = false
       for (const e of errs) {
-        const miss = /(?:unresolved (?:call target|value|identifier|function)|undeclared identifier|use of undeclared function) '(\w+)'/.exec(e.message)?.[1]
+        const said = saidAs(e, code)
+        const miss = /(?:unresolved (?:call target|value|identifier|function)|undeclared identifier|use of undeclared function) '(\w+)'/.exec(said)?.[1]
         if (miss) {
           // a value no file defines: a frame's question (isEye, isDepth_) is no; any other value, zero
-          const value = /unresolved value/.test(e.message)
+          const value = /unresolved value/.test(said)
           if (!pool.has(miss) && !fromLibrary(miss) && looseConsts.has(miss)) addPool(looseConsts.get(miss))
           else if (!pool.has(miss) && !fromLibrary(miss)) { stubbed.add(miss); addPool(value ? `const ${miss} = ${/^is[A-Z]/.test(miss) ? 'false' : '0.'};` : `fn ${miss}(k: Thing) -> f32 { return 0.; }`) }
           fixedAny = true; continue
         }
         // a call that does not fit the porter's own function of that name, where the game's ejected library
         // has its own: the library's is the one the game was written for
-        const unfit = /(?:type mismatch for argument \d+ in call to|too (?:many|few) arguments in call to) '(\w+)'/.exec(e.message)
+        const unfit = /(?:type mismatch for argument \d+ in call to|too (?:many|few) arguments in call to) '(\w+)'/.exec(said)
         if (unfit && libPool.has(unfit[1]) && pool.get(unfit[1])?.text !== libPool.get(unfit[1]).text && !swapped.has(unfit[1])) {
           swapped.add(unfit[1]); pool.delete(unfit[1]); fromLibrary(unfit[1]); fixedAny = true; continue
         }
         // a name no file defines, called with more than the thing: its zero takes numbers after it
-        const more = /too many arguments in call to '(\w+)', expected 1, got (\d+)/.exec(e.message)
+        const more = /too many arguments in call to '(\w+)', expected 1, got (\d+)/.exec(said)
         if (more && stubbed.has(more[1])) {
           const extra = Array.from({ length: Number(more[2]) - 1 }, (_, i) => `, a${i}: u32`).join('')
           for (const it of topLevel(`fn ${more[1]}(k: Thing${extra}) -> f32 { return 0.; }`)) pool.set(it.name, it)
           fixedAny = true; continue
         }
         // a vec3 returned where a vec4 is wanted: the colour, opaque
-        if (/returned 'vec3<f32>', expected 'vec4<f32>'/.test(e.message)) {
+        if (/returned 'vec3<f32>', expected 'vec4<f32>'/.test(said)) {
           const line = code.split('\n')[e.lineNum - 1] || ''
           const m = /return\s+([^;]+);/.exec(line.slice(Math.max(0, e.linePos - 1))) || /return\s+([^;]+);/.exec(line)
           if (m) {
@@ -361,7 +362,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
             continue
           }
         }
-        const nf = /operator ?! ?\((f32|i32|u32)\)/.exec(e.message) // Chrome: 'operator ! (f32)', Safari: 'operator !(f32)'
+        const nf = /operator ?! ?\((f32|i32|u32)\)/.exec(said) // Chrome: 'operator ! (f32)', Safari: 'operator !(f32)'
         if (nf) {
           const line = code.split('\n')[e.lineNum - 1] || ''
           const m = /^!\s*([A-Za-z_][\w.]*)/.exec(line.slice(e.linePos - 1)) || /!\s*([A-Za-z_][\w.]*)/.exec(line)
@@ -881,6 +882,25 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
 function num(v) { return typeof v === 'number' ? v : typeof v === 'boolean' ? +v : Number(v) || 0 }
 
 // perspective * view (column-major for WGSL, depth 0..1) and its inverse
+// a compiler's error in the words the fixes read (Chrome's): Safari says a call's argument count without its
+// name ("funtion call has too many arguments: expected 1, found 2", its own spelling): the name is the call's at
+// the error, or the first on its line
+function saidAs(e, code) {
+  const line = code.split('\n')[e.lineNum - 1] || '', pos = Math.max(0, (e.linePos || 1) - 1)
+  const skip = /^(if|for|while|switch|return|vec[234][fiuh]?|mat\dx\d[fh]?|array|f32|u32|i32|bool|select|fract|min|max|clamp|mix|abs|floor|ceil|sin|cos|pow|sqrt|normalize|length|dot|cross|smoothstep|step|exp|log)$/
+  const calls = (t) => [...t.matchAll(/([A-Za-z_]\w*)\s*\(/g)].map((c) => c[1]).filter((n) => !skip.test(n))
+  // the call whose parentheses hold the place at pos
+  const around = () => { let depth = 0; for (let i = pos - 1; i >= 0; i--) { const c = line[i]; if (c === ')') depth++; else if (c === '(') { if (depth) depth--; else { const m = /([A-Za-z_]\w*)\s*$/.exec(line.slice(0, i)); if (m && !skip.test(m[1])) return m[1] } } } return calls(line)[0] }
+  let m = /fu?n?c?tion call has too (many|few) arguments: expected (\d+), found (\d+)/i.exec(e.message)
+  if (m) { const at = calls(line.slice(pos))[0] || calls(line)[0]; return at ? `too ${m[1]} arguments in call to '${at}', expected ${m[2]}, got ${m[3]}` : e.message }
+  m = /type in function call does not match parameter type: expected '([^']+)', found '([^']+)'/.exec(e.message)
+  if (m) { const at = around(); return at ? `type mismatch for argument 1 in call to '${at}', expected '${m[1]}', got '${m[2]}'` : e.message }
+  // Safari names a missing value and a missing type alike: 'unresolved identifier'
+  m = /unresolved identifier '(\w+)'/.exec(e.message)
+  if (m) return `unresolved value '${m[1]}'`
+  return e.message
+}
+
 function viewProj(at, rot, fov, aspect) {
   const R = rotYXZ(rot[0], rot[1], rot[2])
   const rx = [R[0], R[4], R[8]], uy = [R[1], R[5], R[9]], bz = [R[2], R[6], R[10]]
