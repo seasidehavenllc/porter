@@ -66,6 +66,17 @@ export const ownArt = () => !!artBody
 let described = {}
 export function descriptions(data) { described = data && typeof data === 'object' ? data : {}; rigs.clear() }
 export const describe = (text) => (typeof text === 'string' && Object.prototype.hasOwnProperty.call(described, text) ? described[text] : text)
+// wornBy(person, wears): their description as text, each garment of `wears` (text or object) worn in place of
+// their own of its kind; the person as they were where their description can't be read
+export function wornBy(person, wears) {
+  let P
+  try { P = JSON.parse(describe(person)) } catch { return person }
+  if (!P || typeof P !== 'object') return person
+  const over = wears.map((w) => { try { return typeof w === 'string' ? JSON.parse(w) : w } catch { return null } }).filter((w) => w && typeof w === 'object')
+  const kinds = new Set(over.map((w) => w.kind))
+  P.wear = [...(Array.isArray(P.wear) ? P.wear : []).filter((w) => !kinds.has(w?.kind)), ...over]
+  return JSON.stringify(P)
+}
 export function bodyOfArt(numbers) { artBody = numbers && typeof numbers === 'object' ? numbers : null; rigs.clear() }
 export function rigOf(t) {
   const av = t.avatar || {}, raw = t.__raw || t, seen = last.get(raw), sy = t.size ? t.size[1] : 1.8

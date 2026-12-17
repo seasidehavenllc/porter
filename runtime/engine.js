@@ -3,7 +3,8 @@
 import YAML from 'yaml'
 import * as T from './things.js'
 import { applyInput } from './input.js'
-import { rolled } from './lib/avatar/person.js'
+import { rolled, wornBy } from './lib/avatar/person.js'
+const drawnBy = new WeakMap()
 import { initPhysics, stepPhysics, setLand, physicsStats, solidList, moveThing, raycast } from './physics.js'
 
 export function createEngine(platform = {}) {
@@ -130,7 +131,14 @@ export function createEngine(platform = {}) {
     // lib/avatar: whom each person is drawn as: their own person, their player's, or one rolled for them
     for (const t of T.having('avatar')) {
       const a = t.avatar
-      if (a && typeof a === 'object' && !a.drawn) a.drawn = a.person || t.player?.person || rolled(t.__id || 0)
+      if (!a || typeof a !== 'object') continue
+      // (what they wear over it, `wears`: each garment in place of their own of its kind; drawn again when it changes)
+      const base = a.person || t.player?.person || rolled(t.__id || 0), was = drawnBy.get(a)
+      if (a.drawn && (!was || a.drawn !== was.drawn)) continue
+      const key = typeof base === 'string' ? base + '\n' + (Array.isArray(a.wears) ? a.wears.join('\n') : '') : null
+      if (was && key !== null && was.key === key) continue
+      a.drawn = Array.isArray(a.wears) && a.wears.length ? wornBy(base, a.wears) : base
+      drawnBy.set(a, { key: a.drawn === base && Array.isArray(a.wears) && a.wears.length ? null : key, drawn: a.drawn })
     }
     T.settle()
     engine.input?.endStep?.()

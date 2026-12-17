@@ -76,16 +76,19 @@ function ownArt(art) {
     ...art,
     instead: cornerArt(art),
     mesh(m, lod, t) {
-      // the game's own art makes what it can: of that, its props (matter 229 and over: what is carried, a
-      // kit's casts) are kept; the person themself is the porter's figure of their description
-      const own = m.vertex, tag = offset.tone + 3, props = []
+      // the game's own art makes the person, from their description: where the thing names a file of the
+      // game's (people/x.json), its text is handed over, as the game's own host does. Only what a game's art
+      // cannot make at all is the porter's figure of their description
+      const own = m.vertex, made = []
       m.table = () => null; m.dye = () => {}
-      m.vertex = (...a) => { props.push(a) }
-      try { art.mesh(m, lod, t) } catch (e) { if (!ownArt.told) { ownArt.told = true; console.warn('porter: avatar/art: ' + (e?.message || e)) } }
+      const av = t?.avatar, text = describe(av?.drawn)
+      // (seen through, not copied: a mesh is kept by what of its thing it reads, and a copy reads it all)
+      const seen = text && av && typeof av === 'object' ? new Proxy(t, { get: (o, k) => (k === 'avatar' ? new Proxy(av, { get: (a, q) => (q === 'drawn' ? text : a[q]) }) : o[k]) }) : t
+      m.vertex = (...a) => { made.push(a) }
+      try { art.mesh(m, lod, seen) } catch (e) { made.length = 0; if (!ownArt.told) { ownArt.told = true; console.warn('porter: avatar/art: ' + (e?.message || e)) } }
       m.vertex = own
-      for (let i = 0; i + 2 < props.length; i += 3) if ([0, 1, 2].every((q) => Math.round((props[i + q][tag] || 0) * 255) >= 229)) for (let q = 0; q < 3; q++) own(...props[i + q])
       let P = null
-      try { P = JSON.parse(describe(t?.avatar?.drawn) || 'null') } catch { P = null }
+      if (made.length < 300) try { P = JSON.parse(text || 'null') } catch { P = null }
       if (P) {
         const r = rigOf(t), k = r.box || 1, J = r.J.map((p) => p.map((x) => x / k))
         for (const c of figure(P, J)) {
@@ -94,7 +97,7 @@ function ownArt(art) {
           names.forEach((n, i) => { const v = f[n] || []; for (let q = 0; q < sizes[i]; q++) rest.push(v[q] ?? 0) })
           own(c.at[0] / 1.8, c.at[1] / 1.8 - 0.5, c.at[2] / 1.8, ...rest)
         }
-      } else for (let i = 0; i < props.length; i++) if (Math.round((props[i][tag] || 0) * 255) < 229) own(...props[i])
+      } else for (const a of made) own(...a)
       m.who = true
     },
   }
@@ -131,6 +134,12 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
   // the library files a game ejected: what their shaders say stands behind the game's and the porter's own,
   // asked for by name when a shader reaches a name nothing else gives
   const libPool = collectShared(libs.map(([, m]) => srcOf(m)).filter(Boolean).map(fixText))
+  // (a value a shader asks for that only a module's other texts say, as lib/avatar/corner's SENDS says avatarTall: theirs, not a zero)
+  const looseConsts = new Map()
+  for (const [, m] of [...mods, ...libs]) for (const v of Object.values(m || {})) {
+    if (typeof v !== 'string' || v.length > 200000 || !/\bconst\s+\w+/.test(v)) continue
+    try { for (const it of topLevel(v)) if (it.name && /^\s*const\s/.test(it.text) && !looseConsts.has(it.name)) looseConsts.set(it.name, it.text) } catch {}
+  }
   const fromLibrary = (name) => {
     if (!libPool.has(name) || pool.has(name)) return false
     for (const it of closure(name, libPool)) if (!pool.has(it.name)) pool.set(it.name, { ...it })
@@ -324,7 +333,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
         if (miss) {
           // a value no file defines: a frame's question (isEye, isDepth_) is no; any other value, zero
           const value = /unresolved value/.test(e.message)
-          if (!pool.has(miss) && !fromLibrary(miss)) { stubbed.add(miss); addPool(value ? `const ${miss} = ${/^is[A-Z]/.test(miss) ? 'false' : '0.'};` : `fn ${miss}(k: Thing) -> f32 { return 0.; }`) }
+          if (!pool.has(miss) && !fromLibrary(miss) && looseConsts.has(miss)) addPool(looseConsts.get(miss))
+          else if (!pool.has(miss) && !fromLibrary(miss)) { stubbed.add(miss); addPool(value ? `const ${miss} = ${/^is[A-Z]/.test(miss) ? 'false' : '0.'};` : `fn ${miss}(k: Thing) -> f32 { return 0.; }`) }
           fixedAny = true; continue
         }
         // a call that does not fit the porter's own function of that name, where the game's ejected library
@@ -500,6 +510,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     for (const r of reads) { const [a, b] = r.split('\u0000'); const v = b === undefined ? t[a] : t[a]?.[b]; k += '|' + (v && typeof v === 'object' ? JSON.stringify(v) : v) }
     return k
   }
+  let builtNow = 0
   function meshFor(name, mod, t, part) {
     const takesThing = mod.mesh.length >= 3
     let reads = readsOf.get(name)
@@ -507,6 +518,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     let m = meshes.get(key)
     if (m !== undefined) return m
     if (failed.has(key)) return null
+    builtNow++
     try {
       const r = new Set()
       const built = buildMesh(mod.mesh, takesThing ? recordProxy(t, r) : undefined, 0)
@@ -779,6 +791,20 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     const opaque = [], blended = []
     let things = 0
     inst.n = 0
+    // people out of the camera's sight are not drawn (as an engine leaves out what it can't see): each one's
+    // sphere, a little larger for the shadow it may still cast into sight, against the sides of the view
+    const fw = [-R[2], -R[6], -R[10]], rt = [R[0], R[4], R[8]], upv = [R[1], R[5], R[9]], ty = Math.tan(fov / 2), tx = ty * (w / h)
+    const sides = [[rt, tx], [rt.map((x) => -x), tx], [upv, ty], [upv.map((x) => -x), ty]].map(([d, k]) => { const l = Math.hypot(1, k); return d.map((x, i) => (x - fw[i] * k) / l) })
+    const later = []
+    const unseen = (t) => {
+      const a = t.at
+      if (!a || typeof a[0] === 'object' || typeof a[1] !== 'number') return false
+      const sz = t.size, r = (Array.isArray(sz) ? Math.hypot(sz[0] || 1, sz[1] || 1, sz[2] || 1) : 2) * 0.75 + 2.5
+      const d = [a[1] - at[0], a[2] - at[1], a[3] - at[2]]
+      if (d[0] * fw[0] + d[1] * fw[1] + d[2] * fw[2] < -r) return true
+      for (const n of sides) if (d[0] * n[0] + d[1] * n[1] + d[2] * n[2] > r) return true
+      return false
+    }
     for (const [name, mod] of drawn) {
       const part = parts.get(name)
       if (!part) continue
@@ -789,6 +815,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
         if (a && (typeof a[0] === 'object' ? spaceOf(t) : a[0]) !== space) continue
         const n = instancesOf(mod, t)
         if (!n) continue
+        if (name === 'avatar' && unseen(t)) { later.push([name, mod, t, part]); continue }
         let m
         if (part.vertexCount) m = { count: part.vertexCount, buf: null }
         else { m = meshFor(name, mod, t, part); if (!m) continue; if (m.who) addBones(t, rigOf(t), slotOf.get(t.__raw || t)) }
@@ -803,6 +830,9 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
         ;(part.blend ? blended : opaque).push([part, m, first, inst.n / 2 - first])
       }
     }
+    // (who is out of sight is made ready meanwhile, one a frame, so none waits to be made as they come into it)
+    builtNow = 0
+    for (const [name, mod, t, part] of later) { if (builtNow) break; meshFor(name, mod, t, part) }
     if (landPart && land?.column) {
       const cx = Math.floor(at[0] / CH), cz = Math.floor(at[2] / CH), RR = 6
       for (let i = -RR; i <= RR; i++) for (let j = -RR; j <= RR; j++) {
