@@ -44,6 +44,7 @@ jobs:
           export GH_TOKEN="$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')"
           owner=$(gh api user --jq .login)
           [ "$(gh api "repos/$owner/$REPO" --jq .private 2>/dev/null)" = "true" ] || { echo "no private $REPO"; exit 0; }
+          cd "$RUNNER_TEMP" # not in Porter's checkout, whose own sign-in to GitHub would be used
           git ls-remote --exit-code "https://x-access-token:$GH_TOKEN@github.com/$owner/$REPO" refs/heads/library >/dev/null 2>&1 || { echo "no library branch"; exit 0; }
           git clone -q --depth 1 -b library "https://x-access-token:$GH_TOKEN@github.com/$owner/$REPO" "$RUNNER_TEMP/library"
           rm -rf "$RUNNER_TEMP/library/.git"
