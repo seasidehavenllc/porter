@@ -16,5 +16,15 @@
     "created": false,
     "changed": true,
     "at": "2026-12-16T19:24:45Z"
+  },
+  "@skooby/dead-street-survive-the-horde-2": {
+    "owner": "seasidehavenllc",
+    "name": "dead-street-spawn",
+    "url": "https://github.com/seasidehavenllc/dead-street-spawn",
+    "actions": "https://github.com/seasidehavenllc/dead-street-spawn-builds/actions",
+    "created": false,
+    "changed": true,
+    "builds": "https://github.com/seasidehavenllc/dead-street-spawn-builds",
+    "at": "2026-12-17T01:31:51Z"
   }
 }
