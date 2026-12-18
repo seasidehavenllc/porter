@@ -1,9 +1,9 @@
 // The porter's browser runtime: a Spawn game's files, unchanged, on the porter's engine.
 import { modules, worldYml, ymls, gameName, library, data } from 'virtual:game'
 import { createEngine } from '../runtime/engine.js'
-import { createInputState, } from '../runtime/input.js'
+import { createInputState, stickUse } from '../runtime/input.js'
 import { createBoxes } from '../runtime/web/boxes.js'
-import { attachInput } from '../runtime/web/platform.js'
+import { attachInput, turnedPicture, menuUp } from '../runtime/web/platform.js'
 import { having, spawn, time } from '../runtime/things.js'
 import { createRenderer } from '../runtime/web/render/renderer.js'
 import { connectRoom } from '../runtime/net.js'
@@ -118,9 +118,13 @@ function stickRing() {
   const st = input.stick
   input.ring = k.x >= 0 && k.radius > 0 ? { x: k.x, y: k.y, r: k.radius } : null
   k.dx = st?.dx || 0; k.dy = st?.dy || 0; k.tx = st?.tx || 0; k.ty = st?.ty || 0; k.by = st ? 1 : 0
-  if (!input.ring || (k === RESTING && !st)) { ringEl.style.display = 'none'; return }
+  // the default ring rests on the glass while the game is reading its stick (play, not its menus)
+  const resting = k === RESTING && !st
+  if (!input.ring || (resting && (stickUse.read < 0 || stickUse.read < stickUse.step - 1 || menuUp()))) { ringEl.style.display = 'none'; return }
   const s = Math.min(innerWidth, innerHeight), r = k.radius * s
-  const cx = (k.x + k.dx) * s, cy = innerHeight - (k.y + k.dy) * s
+  let cx = (k.x + k.dx) * s, cy = innerHeight - (k.y + k.dy) * s
+  // a game that turns its picture a quarter on an upright phone has its bottom left at the glass's top left
+  if (resting && turnedPicture()) { cx = k.y * s; cy = k.x * s }
   let kx = k.tx * s, ky = -k.ty * s; const n = Math.hypot(kx, ky); if (n > r) { kx *= r / n; ky *= r / n }
   Object.assign(ringEl.style, { display: 'block', left: cx - r + 'px', top: cy - r + 'px', width: 2 * r + 'px', height: 2 * r + 'px', opacity: String(Math.max(0.3, k.alpha || 0)) })
   knobEl.style.transform = `translate(calc(-50% + ${kx}px), calc(-50% + ${ky}px))`

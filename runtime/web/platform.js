@@ -63,9 +63,8 @@ export function attachInput(state, canvasEl, pointer, canvas, pointers = [pointe
   // a thumb lands off the buttons: it walks (the left half, while no other walks) or looks
   // A game that turns its picture a quarter on an upright phone (a layer of its own rotated 90deg) has its
   // left along the top of the glass: the walking thumb is the one on the top half there
-  const turned = () => innerHeight > innerWidth && !!document.querySelector('[style*="rotate(90deg)"]')
   function land(id, x, y) {
-    const walk = !walker() && (turned() ? y < innerHeight / 2 : x < innerWidth / 2)
+    const walk = !walker() && (turnedPicture() ? y < innerHeight / 2 : x < innerWidth / 2)
     touches.set(id, { x, y, x0: x, y0: y, walk })
     if (walk) { const s = Math.min(innerWidth, innerHeight), r = state.ring; state.stick = { by: id, dx: r ? x / s - r.x : 0, dy: r ? (innerHeight - y) / s - r.y : 0, tx: 0, ty: 0 } }
   }
@@ -174,4 +173,36 @@ export function attachInput(state, canvasEl, pointer, canvas, pointers = [pointe
     afterStep() { for (const f of fingers.values()) f.dx = f.dy = 0 },
     endFrame() { pointer.dx = pointer.dy = 0; pointer.wheel = 0 },
   }
+}
+
+// The game's own boxes near the top of its page: those laid on the glass, and what each holds (a game that
+// turns its picture holds its boxes in a frame of its own). Their styles are in sheets, so they are read as drawn.
+function* topBoxes() {
+  const root = document.querySelector('[class^="pb"]')?.parentNode
+  if (!root) return
+  for (const el of root.children) { yield el; for (const c of el.children) yield c }
+}
+// A game that turns its picture a quarter on an upright phone (a frame of its own rotated 90deg) has its
+// left along the top of the glass and its bottom along the left
+export function turnedPicture() {
+  if (innerHeight <= innerWidth) return false
+  const root = document.querySelector('[class^="pb"]')?.parentNode
+  for (const el of root ? root.children : []) {
+    const m = getComputedStyle(el).transform
+    if (!m.startsWith('matrix(')) continue
+    const [a, b] = m.slice(7).split(',').map(parseFloat)
+    if (Math.abs(a) < 0.01 && b > 0.99) return true
+  }
+  return false
+}
+// A game's menu: a box it lays above its play (z-index 100 or more) over half the glass or more, on the glass now
+// (a pause button is laid as high, but small)
+export function menuUp() {
+  for (const el of topBoxes()) {
+    const s = getComputedStyle(el)
+    if (!(+s.zIndex >= 100) || s.display === 'none' || s.visibility === 'hidden') continue
+    const r = el.getBoundingClientRect()
+    if (r.width * r.height >= innerWidth * innerHeight / 2) return true
+  }
+  return false
 }

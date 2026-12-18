@@ -17,7 +17,22 @@ const STICK = [['KeyA', 'ArrowLeft'], ['KeyD', 'ArrowRight'], ['KeyS', 'ArrowDow
 const NAMES = { Mouse0: 'CLICK', Mouse2: 'RIGHT CLICK', Space: 'SPACE', Escape: 'ESC', ShiftLeft: 'SHIFT', ControlLeft: 'CTRL', Enter: 'ENTER', Backspace: 'BACKSPACE' }
 const label = (code) => NAMES[code] || code.replace(/^Key|^Digit/, '').replace(/^Pad/, '').toUpperCase()
 
+// When the game last read a stick (ms): a game reads its walking stick only while the player walks, not on its
+// menus, so this is when a phone's resting ring belongs on the glass
+export const stickUse = { step: 0, read: -1 }
+function watched(v) {
+  if (Object.prototype.hasOwnProperty.call(v, '__read')) return
+  let right = +v.right || 0, forward = +v.forward || 0
+  const seen = () => { stickUse.read = stickUse.step }
+  try {
+    Object.defineProperty(v, '__read', { value: true })
+    Object.defineProperty(v, 'right', { get() { seen(); return right }, set(x) { right = x }, enumerable: true, configurable: true })
+    Object.defineProperty(v, 'forward', { get() { seen(); return forward }, set(x) { forward = x }, enumerable: true, configurable: true })
+  } catch {}
+}
+
 export function applyInput(state, me, dt) {
+  stickUse.step++
   for (const [name, def] of world.defs) {
     const schema = def.schema
     if (!schema || typeof schema !== 'object') continue
@@ -40,6 +55,7 @@ export function applyInput(state, me, dt) {
           v.time = held ? v.time + dt : 0
           if (binds.length) v.label = label(binds.find((b) => pad ? b.startsWith('Pad') : !b.startsWith('Pad')) || binds[0])
         } else if (type === 'stick') {
+          watched(v)
           const keys = binds.length === 4 ? binds.map((b) => list(b)) : STICK
           const k = (i) => (keys[i].some((c) => state.held.has(c)) ? 1 : 0)
           let right = k(1) - k(0) + state.move.x + state.pad.lx
