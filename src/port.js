@@ -39,7 +39,8 @@ export async function port(gameDir, opts = {}) {
   if (fs.existsSync(page)) fs.writeFileSync(page, fs.readFileSync(page, 'utf8').replace(/<title>[^<]*<\/title>/, `<title>${name.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)}</title>`))
 
   log('4/4 app shells: Steam (Electron), Android and iOS (Capacitor), the room server, GitHub builds')
-  writeShells(out, { name, slug, id, rooms: opts.rooms, landscape: turnsSideways(game) })
+  // (a game that turns its own picture on an upright phone does so for its own touches too: its app is not locked)
+  writeShells(out, { name, slug, id, rooms: opts.rooms, landscape: !!opts.landscape })
   // the game's own code, as made on Spawn, kept beside its port
   fs.rmSync(path.join(out, 'game'), { recursive: true, force: true })
   fs.cpSync(game, path.join(out, 'game'), { recursive: true, filter: (f) => !/[\\/](\.git|node_modules|standalone)([\\/]|$)/.test(path.relative(game, f) ? '/' + path.relative(game, f) : '') })
@@ -48,21 +49,6 @@ export async function port(gameDir, opts = {}) {
 }
 
 function write(f, text) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text) }
-
-// A game that turns its own picture sideways on an upright glass (rotate(90deg)) is played sideways: its app
-// holds the glass that way, so the picture and the touches on it agree
-function turnsSideways(game) {
-  const seen = (d, depth = 0) => {
-    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-      if (e.name.startsWith('.') || e.name === 'node_modules' || e.name === 'standalone') continue
-      const p = path.join(d, e.name)
-      if (e.isDirectory()) { if (depth < 3 && seen(p, depth + 1)) return true }
-      else if (e.name.endsWith('.js') && /rotate\(90deg\)/.test(fs.readFileSync(p, 'utf8'))) return true
-    }
-    return false
-  }
-  try { return seen(game) } catch { return false }
-}
 
 export function writeShells(out, { name, slug, id, rooms, landscape = false }) {
   // multiplayer: the room server, to run anywhere node runs

@@ -61,8 +61,11 @@ export function attachInput(state, canvasEl, pointer, canvas, pointers = [pointe
   const touches = new Map()
   function drop(id, t) { if (t.walk) { state.move.x = state.move.y = 0; state.stick = null } touches.delete(id) }
   // a thumb lands off the buttons: it walks (the left half, while no other walks) or looks
+  // A game that turns its picture a quarter on an upright phone (a layer of its own rotated 90deg) has its
+  // left along the top of the glass: the walking thumb is the one on the top half there
+  const turned = () => innerHeight > innerWidth && !!document.querySelector('[style*="rotate(90deg)"]')
   function land(id, x, y) {
-    const walk = !walker() && x < innerWidth / 2
+    const walk = !walker() && (turned() ? y < innerHeight / 2 : x < innerWidth / 2)
     touches.set(id, { x, y, x0: x, y0: y, walk })
     if (walk) { const s = Math.min(innerWidth, innerHeight), r = state.ring; state.stick = { by: id, dx: r ? x / s - r.x : 0, dy: r ? (innerHeight - y) / s - r.y : 0, tx: 0, ty: 0 } }
   }
