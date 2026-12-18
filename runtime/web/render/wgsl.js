@@ -174,7 +174,8 @@ fn unrotate_(v: vec3f, k: Thing) -> vec3f {
 }
 fn boneRest_(k: Thing, i: u32) -> vec3f { let b = boneBase_(k); if (b < 0) { return restJoints_[min(i, 17u)]; } return bones_[u32(b) + 36u + i].xyz; }
 struct MotionSkin { at: vec3f, normal: vec3f }
-fn motionSize(k: Thing) -> f32 { return size_y(k) / 1.7; }
+// lib/motion/skin's: the thing's own size, each way (meters a box unit), by which a skinned point at rest is a point in meters
+fn motionSize(k: Thing) -> vec3f { return max(vec3f(size_x(k), size_y(k), size_z(k)), vec3f(1e-9)); }
 fn motionSkin(p: vec3f, n: vec3f, b: vec4u, w: vec4f, k: Thing) -> MotionSkin {
   var s: MotionSkin; s.at = p; s.normal = n;
   if (boneBase_(k) < 0) { return s; }
