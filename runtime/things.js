@@ -15,6 +15,12 @@ const VEC = {
   xy: vecClass(['x', 'y']),
   lch: vecClass(['l', 'c', 'h']),
 }
+// what a place is on: the body it rides or is worn by (its space when that is a thing), else null
+Object.defineProperty(VEC.at.prototype, 'parent', {
+  get() { const s = this[0]; return s && typeof s === 'object' ? s : null },
+  set(v) { this[0] = v && typeof v === 'object' ? v : 0; this.__owner?.touch() },
+  configurable: true,
+})
 function vec(kind, values, n) {
   const C = VEC[kind]
   const v = new C(n)
