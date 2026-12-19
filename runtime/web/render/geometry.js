@@ -236,9 +236,19 @@ export function createBuilder(out) {
 // Build one mesh from a property file's mesh(m, lod, thing). Returns Float32Array or null.
 export function buildMesh(fn, thing, lod = 0) {
   const out = new Floats()
-  let raw = [] // raw m.vertex positions, made into triangles with flat normals
+  // raw m.vertex corners, made into triangles with flat normals: their places, and their own attribute values
+  // beside them, each in one flat buffer of 32 bit floats (a person is half a million corners: a list each is too much
+  // for a phone; a whole number past 16 million loses its last bits)
+  let pos = new Float32Array(3 * 4096), vals = null, width = -1, rawN = 0
   const m = {
-    vertex: (x, y, z, ...rest) => { raw.push([x, y, z, rest]) },
+    vertex: (x, y, z, ...rest) => {
+      if (width < 0) { width = rest.length; vals = new Float32Array(Math.max(1, width) * 4096) }
+      if ((rawN + 1) * 3 > pos.length) { const b = new Float32Array(pos.length * 2); b.set(pos); pos = b }
+      if ((rawN + 1) * width > vals.length) { const b = new Float32Array(vals.length * 2); b.set(vals); vals = b }
+      pos[rawN * 3] = x; pos[rawN * 3 + 1] = y; pos[rawN * 3 + 2] = z
+      for (let i = 0, o = rawN * width; i < width; i++) vals[o + i] = Number(rest[i] ?? 0) || 0
+      rawN++
+    },
     instance(mesh, x = 0, y = 0, z = 0, turn = 0, size = 1) {
       if (typeof mesh !== 'function') return
       const sub = buildMesh(mesh, thing, lod)?.std
@@ -255,15 +265,24 @@ export function buildMesh(fn, thing, lod = 0) {
   }
   m.builder = createBuilder(out)
   fn(m, lod, thing)
-  // raw vertices: flat normals, the thing's color; their own attribute values kept beside them
+  // raw corners: flat normals, the thing's color; their own values kept beside them (extra.at(v): the values
+  // of corner v, or null for one the builder made)
   let extra = null
-  if (raw.length) {
-    extra = new Array(out.vertices).fill(null)
-    for (let i = 0; i + 2 < raw.length; i += 3) {
-      const a = raw[i], b = raw[i + 1], c = raw[i + 2]
+  if (rawN) {
+    const from = out.vertices, tris = Math.floor(rawN / 3), v20 = new Float32Array(STRIDE)
+    v20.set([1, 1, 1, 1, 0, 0, 0, 0, 0.8, 0, 1, 0, 0, 0], 6)
+    const P = (i) => [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]]
+    for (let t = 0; t < tris; t++) {
+      const a = P(t * 3), b = P(t * 3 + 1), c = P(t * 3 + 2)
       const n = norm(cross(sub(b, a), sub(c, a)))
-      for (const p of [a, b, c]) { out.push20([p[0], p[1], p[2], n[0], n[1], n[2], 1, 1, 1, 1, 0, 0, 0, 0, 0.8, 0, 1, 0, 0, 0]); extra.push(p[3]) }
+      for (const q of [a, b, c]) { v20[0] = q[0]; v20[1] = q[1]; v20[2] = q[2]; v20[3] = n[0]; v20[4] = n[1]; v20[5] = n[2]; out.push20(v20) }
     }
+    const kept = vals.subarray(0, tris * 3 * width)
+    extra = { from, width, vals: kept, at(v) { return v < from ? null : kept.subarray((v - from) * width, (v - from + 1) * width) } }
   }
-  return out.n ? { std: out.array.slice(), extra, who: m.who } : null
+  pos = vals = null
+  // (a game may keep what it was handed, m and its builder: they keep no buffer of this mesh then)
+  const std = out.n ? out.array.slice() : null
+  out.a = new Float32Array(0); out.n = 0
+  return std ? { std, extra, who: m.who } : null
 }

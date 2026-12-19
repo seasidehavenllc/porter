@@ -33,6 +33,54 @@ const BASE_FIELDS = 21 // at 4, size 3, rotation 3, color 3, tint 3, player 1, v
 // on them (folds, cloth that sways, a face's paint) is not drawn.
 // every attribute is sent as 32-bit numbers, whatever size the game named: a shader sees the same values
 const wide = (f) => { const m = /^(unorm|snorm|float|uint|sint)\d+(x\d)?$/.exec(f); return m ? (m[1] === 'uint' ? 'uint32' : m[1] === 'sint' ? 'sint32' : 'float32') + (m[2] || '') : f }
+// A vertex as the game declared it: each attribute in its own small format where the GPU takes it (an 8 or
+// 16 bit pair or four, a 32 bit any), every one on a 4 byte boundary; others widened to 32 bits. A person of
+// half a million corners is then some 50 bytes a corner, not 160, on a phone whose GPU shares its memory.
+const SMALL = /^(unorm|snorm|uint|sint)(8|16)x(2|4)$/
+function packing(layout) {
+  let off = 12
+  const at = layout.map((a) => {
+    const n = formatComponents(a.format), m = SMALL.exec(a.format)
+    const fmt = m ? a.format : wide(a.format)
+    const kind = m ? m[1] + m[2] : /^uint/.test(fmt) ? 'u32' : /^sint/.test(fmt) ? 's32' : 'f32'
+    const size = m ? (+m[2] / 8) * n : 4 * n
+    const r = { name: a.name, format: fmt, n, kind, off }
+    off += Math.ceil(size / 4) * 4
+    return r
+  })
+  return { at, stride: off }
+}
+const put = {
+  f32: (dv, o, v) => dv.setFloat32(o, v, true), u32: (dv, o, v) => dv.setUint32(o, v >>> 0, true), s32: (dv, o, v) => dv.setInt32(o, v | 0, true),
+  unorm8: (dv, o, v) => dv.setUint8(o, Math.round(Math.min(1, Math.max(0, v)) * 255)), snorm8: (dv, o, v) => dv.setInt8(o, Math.round(Math.min(1, Math.max(-1, v)) * 127)),
+  uint8: (dv, o, v) => dv.setUint8(o, v & 255), sint8: (dv, o, v) => dv.setInt8(o, v | 0),
+  unorm16: (dv, o, v) => dv.setUint16(o, Math.round(Math.min(1, Math.max(0, v)) * 65535), true), snorm16: (dv, o, v) => dv.setInt16(o, Math.round(Math.min(1, Math.max(-1, v)) * 32767), true),
+  uint16: (dv, o, v) => dv.setUint16(o, v & 65535, true), sint16: (dv, o, v) => dv.setInt16(o, v | 0, true),
+}
+const bytesOf = { unorm8: 1, snorm8: 1, uint8: 1, sint8: 1, unorm16: 2, snorm16: 2, uint16: 2, sint16: 2, f32: 4, u32: 4, s32: 4 }
+// A person made coarser for the far: corners within a cell of each other, on the same bone, become the first of
+// them, and a triangle whose corners meet is left out (cells in the box's units, a person some 1.8 m to 1)
+const PERSON_CELL = [0, 0.03 / 1.8, 0.06 / 1.8, 0.12 / 1.8]
+function coarser(arr, pk, cell) {
+  const stride = pk.stride, n = arr.byteLength / stride, f = new Float32Array(arr.buffer, arr.byteOffset, arr.byteLength / 4)
+  const bones = pk.at.find((a) => a.name === 'bones'), bo = bones && /^(uint|sint)8/.test(bones.kind) ? bones.off : -1
+  const rep = new Int32Array(n), seen = new Map(), s4 = stride / 4
+  for (let v = 0; v < n; v++) {
+    const ix = Math.round(f[v * s4] / cell), iy = Math.round(f[v * s4 + 1] / cell), iz = Math.round(f[v * s4 + 2] / cell)
+    const k = (((ix + 4096) * 8192 + (iy + 4096)) * 8192 + (iz + 4096)) * 256 + (bo >= 0 ? arr[v * stride + bo] : 0)
+    let r = seen.get(k); if (r === undefined) { r = v; seen.set(k, v) }
+    rep[v] = r
+  }
+  const out = new Uint8Array(arr.byteLength); let o = 0
+  for (let t = 0; t + 2 < n; t += 3) {
+    const a = rep[t], b = rep[t + 1], c = rep[t + 2]
+    if (a === b || b === c || a === c) continue
+    out.set(arr.subarray(a * stride, (a + 1) * stride), o); o += stride
+    out.set(arr.subarray(b * stride, (b + 1) * stride), o); o += stride
+    out.set(arr.subarray(c * stride, (c + 1) * stride), o); o += stride
+  }
+  return out.slice(0, Math.max(o, stride * 3))
+}
 const cornered = (art) => art && typeof art.mesh === 'function' && art.attributes && 'bones' in art.attributes && 'tone' in art.attributes && 'weights' in art.attributes
 function cornerArt(art) {
   try { bodyOfArt(typeof art.body === 'function' ? art.body() : art.body) } catch { bodyOfArt(null) }
@@ -43,7 +91,7 @@ function cornerArt(art) {
     ...voxelLib,
     mesh(m, lod, t) {
       const raw = []
-      const cap = { vertex: (...a) => { raw.push(a) }, table: () => null, dye() {}, instance() {}, builder: null }
+      const cap = { vertex: (...a) => { raw.push(a) }, table: noTable, dye: noDye, instance() {}, builder: null }
       try { art.mesh(cap, lod, t) } catch (e) { if (!cornerArt.told) { cornerArt.told = true; console.warn('porter: avatar/art: ' + (e?.message || e)) } return }
       if (!raw.length) return
       const r = rigOf(t), k = r.box || 1, J = r.J, H = 1.8
@@ -79,8 +127,10 @@ function ownArt(art) {
       // the game's own art makes the person, from their description: where the thing names a file of the
       // game's (people/x.json), its text is handed over, as the game's own host does. Only what a game's art
       // cannot make at all is the porter's figure of their description
-      const own = m.vertex, made = []
-      m.table = () => null; m.dye = () => {}
+      const own = m.vertex
+      let made = []
+      // (made once, out here: a game may keep what it is handed, and these must hold no person's corners)
+      m.table = noTable; m.dye = noDye
       const av = t?.avatar, text = describe(av?.drawn)
       // (seen through, not copied: a mesh is kept by what of its thing it reads, and a copy reads it all)
       const seen = text && av && typeof av === 'object' ? new Proxy(t, { get: (o, k) => (k === 'avatar' ? new Proxy(av, { get: (a, q) => (q === 'drawn' ? text : a[q]) }) : o[k]) }) : t
@@ -98,10 +148,12 @@ function ownArt(art) {
           own(c.at[0] / 1.8, c.at[1] / 1.8 - 0.5, c.at[2] / 1.8, ...rest)
         }
       } else for (const a of made) own(...a)
+      made = null
       m.who = true
     },
   }
 }
+const noTable = () => null, noDye = () => {}
 
 export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onError = () => {} }) {
   descriptions(data)
@@ -384,17 +436,17 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     const P = mod.pipeline || {}
     const blend = P.blend
     const floats = vertexCount ? 0 : 3 + layout.reduce((s, a) => s + formatComponents(a.format), 0)
-    let off = 3
-    const attrs = vertexCount ? [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] : [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, ...layout.map((a, i) => { const r = { shaderLocation: i + 1, offset: off * 4, format: wide(a.format) }; off += formatComponents(a.format); return r })]
+    const pk = vertexCount || isStd ? null : packing(layout)
+    const attrs = vertexCount ? [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] : isStd ? (() => { let off = 3; return [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, ...layout.map((a, i) => { const r = { shaderLocation: i + 1, offset: off * 4, format: wide(a.format) }; off += formatComponents(a.format); return r })] })() : [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, ...pk.at.map((a, i) => ({ shaderLocation: i + 1, offset: a.off, format: a.format }))]
     if (vertexCount) layout.forEach((a, i) => attrs.push({ shaderLocation: i + 1, offset: 0, format: wide(a.format) }))
     const pipeline = await device.createRenderPipelineAsync({
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout0, g1.layout] }),
-      vertex: { module, entryPoint: 'vs_', buffers: [{ arrayStride: vertexCount ? 0 : (isStd ? STRIDE : floats) * 4, attributes: attrs }, { arrayStride: 8, stepMode: 'instance', attributes: [{ shaderLocation: 15, offset: 0, format: 'uint32x2' }] }] },
+      vertex: { module, entryPoint: 'vs_', buffers: [{ arrayStride: vertexCount ? 0 : isStd ? STRIDE * 4 : pk.stride, attributes: attrs }, { arrayStride: 8, stepMode: 'instance', attributes: [{ shaderLocation: 15, offset: 0, format: 'uint32x2' }] }] },
       fragment: { module, entryPoint: 'fs_', targets: [{ format: HDR, ...(blend ? { blend } : {}) }] },
       primitive: { topology: P.topology || 'triangle-list', cullMode: P.cullMode || 'none' },
       depthStencil: { format: 'depth24plus', depthWriteEnabled: P.depthWriteEnabled ?? !blend, depthCompare: P.depthCompare || 'less' },
     })
-    return { pipeline, group1: g1.group, isStd, layout, floats, vertexCount, blend: !!blend, fallback }
+    return { pipeline, group1: g1.group, isStd, layout, floats, pk, vertexCount, blend: !!blend, fallback }
   }
   async function prepare(name, mod) {
     const own = srcOf(mod)
@@ -468,27 +520,23 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
   const trisOf = (a) => { const n = a.length / STRIDE, tri = new Float32Array(n * 3); for (let i = 0; i < n; i++) { tri[i * 3] = a[i * STRIDE]; tri[i * 3 + 1] = a[i * STRIDE + 1]; tri[i * 3 + 2] = a[i * STRIDE + 2] } return tri }
   function pack(m, part) {
     if (part.isStd) return m.std
-    const out = new Float32Array(m.std.length / STRIDE * part.floats)
-    const dv = new DataView(out.buffer)
-    for (let v = 0, o = 0; v < m.std.length / STRIDE; v++) {
-      const s = v * STRIDE
-      out[o] = m.std[s]; out[o + 1] = m.std[s + 1]; out[o + 2] = m.std[s + 2]
-      let j = o + 3
-      const ex = m.extra?.[v]
+    const { at, stride } = part.pk, n = m.std.length / STRIDE
+    const buf = new ArrayBuffer(n * stride), dv = new DataView(buf), f = new Float32Array(buf)
+    for (let v = 0; v < n; v++) {
+      const s = v * STRIDE, o = v * stride
+      f[o >> 2] = m.std[s]; f[(o >> 2) + 1] = m.std[s + 1]; f[(o >> 2) + 2] = m.std[s + 2]
+      const ex = m.extra ? m.extra.at(v) : null
       let ei = 0
-      for (const a of part.layout) {
-        const n = formatComponents(a.format)
-        for (let q = 0; q < n; q++) {
-          let val = ex ? Number(ex[ei++] ?? 0) : STD_OFFSETS[a.name] !== undefined ? m.std[s + STD_OFFSETS[a.name] + q] : 0
-          if (/^uint/.test(a.format)) dv.setUint32((j + q) * 4, val >>> 0, true)
-          else if (/^sint/.test(a.format)) dv.setInt32((j + q) * 4, val | 0, true)
-          else out[j + q] = val
+      for (const a of at) {
+        const w = put[a.kind], b = bytesOf[a.kind]
+        for (let q = 0; q < a.n; q++) {
+          const val = ex ? Number(ex[ei++] ?? 0) : STD_OFFSETS[a.name] !== undefined ? m.std[s + STD_OFFSETS[a.name] + q] : 0
+          w(dv, o + a.off + q * b, val || 0)
         }
-        j += n
       }
-      o += part.floats
     }
-    return out
+    m.extra = null
+    return new Uint8Array(buf)
   }
   function upload(arr) {
     const buf = device.createBuffer({ size: Math.max(16, arr.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
@@ -506,29 +554,57 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
       },
     })
   }
+  // a thing inside a read (the body a place rides, say) keys as which thing it is, not as all it holds (it holds itself)
+  const thingIds = new WeakMap()
+  let thingsNamed = 0
+  const thingAsId = (k, x) => {
+    if (!x || typeof x !== 'object' || Array.isArray(x) || !x.__self) return x
+    let i = thingIds.get(x.__self)
+    if (i === undefined) thingIds.set(x.__self, (i = ++thingsNamed))
+    return '@' + i
+  }
   const keyOf = (name, t, reads) => {
     let k = name
-    for (const r of reads) { const [a, b] = r.split('\u0000'); const v = b === undefined ? t[a] : t[a]?.[b]; k += '|' + (v && typeof v === 'object' ? JSON.stringify(v) : v) }
+    for (const r of reads) { const [a, b] = r.split('\u0000'); const v = b === undefined ? t[a] : t[a]?.[b]; k += '|' + (v && typeof v === 'object' ? JSON.stringify(v, thingAsId) : v) }
     return k
   }
   let builtNow = 0
-  function meshFor(name, mod, t, part) {
+  // lod: how fine a thing is made, 0 its finest to 3 its coarsest, by how large it is on the glass (a mesh that
+  // takes no lod is made once). Each is kept by its own key; one not drawn for a while is let go.
+  function meshFor(name, mod, t, part, lod = 0) {
     const takesThing = mod.mesh.length >= 3
+    if (mod.mesh.length < 2) lod = 0
     let reads = readsOf.get(name)
     let key = takesThing && reads ? keyOf(name, t, reads) : name
-    let m = meshes.get(key)
-    if (m !== undefined) return m
+    let m = meshes.get(lod ? key + '#' + lod : key)
+    if (m !== undefined) { if (m) m.used = frameNo; return m }
+    if (name === 'avatar' && lod) { const fine = meshFor(name, mod, t, part, 0); if (!fine) return fine; const k2 = keyOf(name, t, readsOf.get(name) || []); m = meshes.get(k2 + '#' + lod); if (m) { m.used = frameNo; return m } return fine }
     if (failed.has(key)) return null
     builtNow++
     try {
       const r = new Set()
-      const built = buildMesh(mod.mesh, takesThing ? recordProxy(t, r) : undefined, 0)
+      const built = buildMesh(mod.mesh, takesThing ? recordProxy(t, r) : undefined, lod)
       if (takesThing) { reads = [...new Set([...(reads || []), ...r])]; readsOf.set(name, reads); key = keyOf(name, t, reads) } // every read any thing of this mesh made: one thing's fewer reads must not unkey the others' meshes, or each frame rebuilds them
-      if (built) { const arr = pack(built, part); m = upload(arr); m.count = arr.length / (part.isStd ? STRIDE : part.floats); m.who = built.who } else m = null
-      if (!solidTris.has(key)) solidTris.set(key, built?.std ? trisOf(built.std) : NONE) // its shape for physics, built once
-      meshes.set(key, m)
+      if (built) { const arr = pack(built, part); m = upload(arr); if (name === 'avatar' && !part.isStd) m.packed = arr; m.count = part.isStd ? arr.length / STRIDE : arr.byteLength / part.pk.stride; m.who = built.who; m.used = frameNo } else m = null
+      // a person: their coarser makings at once, from this one (a game's art makes one person at one fineness)
+      if (m && name === 'avatar' && !part.isStd && !lod) {
+        const arr = m.packed; m.packed = null
+        for (let L = 1; L <= 3; L++) {
+          const c = coarser(arr, part.pk, PERSON_CELL[L])
+          const ml = upload(c); ml.count = c.byteLength / part.pk.stride; ml.who = m.who; ml.used = frameNo
+          meshes.set(key + '#' + L, ml)
+        }
+      }
+      // its shape for physics, built once, from its finest making (a person is never a solid of this kind)
+      if (!lod && name !== 'avatar' && !solidTris.has(key)) solidTris.set(key, built?.std ? trisOf(built.std) : NONE)
+      meshes.set(lod ? key + '#' + lod : key, m)
       return m
     } catch (e) { failed.add(key); report(name, 'mesh: ' + e.message); return null }
+  }
+  // meshes not drawn for a while (some 20 seconds of frames) give their memory back: a phone has little of it
+  let frameNo = 0
+  function letGo() {
+    for (const [k, m] of meshes) if (m && m.buf && frameNo - (m.used || 0) > 1200) { m.buf.destroy(); meshes.delete(k) }
   }
 
   // Drawn things are solid by their own shape: physics asks for a thing's triangles (unit box) by
@@ -806,6 +882,22 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
       for (const n of sides) if (d[0] * n[0] + d[1] * n[1] + d[2] * n[2] > r) return true
       return false
     }
+    // a thing that is not a person: out of sight (with room to spare for a shape that leaves its box) or
+    // under a pixel across, it is not drawn (-1); else how finely it is made, by its size on the glass
+    const pxPerRad = h / 2 / ty
+    const lodOf = (t) => {
+      const a = t.at
+      if (!a || typeof a[0] === 'object' || typeof a[1] !== 'number') return 0
+      const sz = t.size, r = Array.isArray(sz) ? Math.hypot(sz[0] || 1, sz[1] || 1, sz[2] || 1) / 2 : 1
+      const d = [a[1] - at[0], a[2] - at[1], a[3] - at[2]], far = Math.hypot(d[0], d[1], d[2])
+      if (far <= r * 1.5 + 2) return 0
+      const room = r * 1.5 + 5
+      if (d[0] * fw[0] + d[1] * fw[1] + d[2] * fw[2] < -room) return -1
+      for (const n of sides) if (d[0] * n[0] + d[1] * n[1] + d[2] * n[2] > room) return -1
+      const px = (r / far) * pxPerRad
+      return px < 1 ? -1 : px > 160 ? 0 : px > 60 ? 1 : px > 20 ? 2 : 3
+    }
+    if (++frameNo % 120 === 0) letGo()
     for (const [name, mod] of drawn) {
       const part = parts.get(name)
       if (!part) continue
@@ -819,7 +911,11 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
         if (name === 'avatar' && unseen(t)) { later.push([name, mod, t, part]); continue }
         let m
         if (part.vertexCount) m = { count: part.vertexCount, buf: null }
-        else { m = meshFor(name, mod, t, part); if (!m) continue; if (m.who) addBones(t, rigOf(t), slotOf.get(t.__raw || t)) }
+        else {
+          const lod = lodOf(t)
+          if (lod < 0) continue
+          m = meshFor(name, mod, t, part, lod); if (!m) continue; if (m.who) addBones(t, rigOf(t), slotOf.get(t.__raw || t))
+        }
         let g = groups.get(m)
         if (!g) groups.set(m, (g = []))
         g.push([t, n])
@@ -876,7 +972,10 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
   }
   const zeroBuf = device.createBuffer({ size: 256, usage: GPUBufferUsage.VERTEX })
   await Promise.all([ready, landReady, fsReady])
-  return { frame, stats, problems, device }
+  // (for looking into: what meshes are kept, by key, and how many corners each)
+  const kept = () => [...meshes].map(([k, m]) => [k.slice(0, 300), m ? m.count : 0])
+  const solidBytes = () => { let n = 0; for (const a of solidTris.values()) n += a?.byteLength || 0; return n }
+  return { frame, stats, problems, device, kept, readsOf, solidBytes }
 }
 
 function num(v) { return typeof v === 'number' ? v : typeof v === 'boolean' ? +v : Number(v) || 0 }
