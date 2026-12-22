@@ -1,6 +1,198 @@
 {
-  "at": "2026-12-14T14:07:48Z",
+  "at": "2026-12-22T00:51:38Z",
   "games": [
+    {
+      "name": "clip-fight",
+      "address": "@skooby/clip-fight",
+      "standing": "admin",
+      "appId": "19cc56ef-8a43-40bc-a72f-f041a3463b9d",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "spawnstation3",
+      "address": "@skooby/spawnstation3",
+      "standing": "admin",
+      "appId": "adbf1d4f-8d20-4b28-8fff-15aa2ce8d674",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "spawnstation2",
+      "address": "@skooby/spawnstation2",
+      "standing": "admin",
+      "appId": "4a1d9fac-a3e6-4e72-a657-9fefd7278f36",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "game-12",
+      "address": "@skooby/game-12",
+      "standing": "admin",
+      "appId": "39a797e2-2101-4688-8b15-5e1f010757cc",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "best-template-2",
+      "address": "@skooby/best-template-2",
+      "standing": "admin",
+      "appId": "34576084-51a9-4ec1-ab38-b61942cdd920",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "spawncube-2",
+      "address": "@skooby/spawncube-2",
+      "standing": "admin",
+      "appId": "dea9aa9e-ddc5-49cc-9680-21e27d5f064e",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "spawncube",
+      "address": "@skooby/spawncube",
+      "standing": "admin",
+      "appId": "f9580532-a01b-4533-be8b-ced2f9652bb2",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "sega-pulse-emulator",
+      "address": "@skooby/sega-pulse-emulator",
+      "standing": "admin",
+      "appId": "bc09b9fe-83f1-4943-8fdb-feb13fa4a3f4",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "spawnstation",
+      "address": "@skooby/spawnstation",
+      "standing": "admin",
+      "appId": "03515516-8f75-45f8-8029-4b676e91d587",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "best-template-copy-copy",
+      "address": "@skooby/best-template-copy-copy",
+      "standing": "admin",
+      "appId": "cbf69ae8-e602-4956-acef-e7525cfdf681",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "best-template-copy",
+      "address": "@skooby/best-template-copy",
+      "standing": "admin",
+      "appId": "4541daaf-3f23-4a32-bc9b-03273b5da991",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "best-template",
+      "address": "@skooby/best-template",
+      "standing": "admin",
+      "appId": "831781a4-d5f1-4b2a-bdda-e6d910a242c6",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "game-8",
+      "address": "@skooby/game-8",
+      "standing": "admin",
+      "appId": "077e137c-b79e-44f3-9e64-9fbe32ac5009",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "voxtar-the-bender",
+      "address": "@skooby/voxtar-the-bender",
+      "standing": "admin",
+      "appId": "9ab41412-8f47-4c00-ba2c-42f112d4d04e",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "voxel-real-skeleton-copy-2",
+      "address": "@skooby/voxel-real-skeleton-copy-2",
+      "standing": "admin",
+      "appId": "65f9470a-49f3-4e53-ad66-c56b04731c35",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "voxel-real-skeleton-copy",
+      "address": "@skooby/voxel-real-skeleton-copy",
+      "standing": "admin",
+      "appId": "dda6c77a-abd0-40b3-bf7d-4d9aac9d76e1",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "voxel-real-skeleton",
+      "address": "@skooby/voxel-real-skeleton",
+      "standing": "admin",
+      "appId": "34f29008-abd2-4b23-86c0-4e54d3ab675b",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "dead-street-survive-the-horde-2",
+      "address": "@skooby/dead-street-survive-the-horde-2",
+      "standing": "admin",
+      "appId": "9997fc1a-eb78-4695-b001-44c88ee2cfe0",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "voxel-template-3",
+      "address": "@skooby/voxel-template-3",
+      "standing": "admin",
+      "appId": "539aceea-9a08-41d6-b1e7-39514b397a00",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "voxel-template-2",
+      "address": "@skooby/voxel-template-2",
+      "standing": "admin",
+      "appId": "d2df4510-8a43-4d80-aa25-3b078a0bc63a",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "voxel-template",
+      "address": "@skooby/voxel-template",
+      "standing": "admin",
+      "appId": "1286c3d5-2b2e-45a7-a7f5-2bfd368031f5",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "voxcast-template",
+      "address": "@skooby/voxcast-template",
+      "standing": "admin",
+      "appId": "4e2045bb-68b7-417d-840a-e901f182054b",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "dead-street-survive-the-horde",
+      "address": "@skooby/dead-street-survive-the-horde",
+      "standing": "admin",
+      "appId": "c8c37e1f-6be8-45ed-b592-c30ab3facb21",
+      "engine": "6.0",
+      "portable": true
+    },
+    {
+      "name": "vesperfall",
+      "address": "@skooby/vesperfall",
+      "standing": "admin",
+      "appId": "9981da4a-7722-4bab-8ee1-2e58297e5aa8",
+      "engine": "6.0",
+      "portable": true
+    },
     {
       "name": "faultline",
       "address": "@skooby/faultline",
