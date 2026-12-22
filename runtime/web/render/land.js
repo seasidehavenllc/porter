@@ -17,10 +17,12 @@ export function landText(mod, names, layer = (n) => names.indexOf(n)) {
 fn landVertex(v: VertexInput) -> VertexOutput { var c: VertexOutput; c.at = v.at; c.normal = v.normal; c.lies0 = v.color; c.lies1 = v.emissive; return c; }
 fn landAcross_(i: u32, m: f32) -> f32 { ${pick((k) => num(mod.across?.[k], 0) === '0.0000' ? 'm' : num(mod.across[k], 3))} return m; }
 fn landLayer_(i: u32) -> u32 { ${pick((k) => Math.max(0, layer(k)) + 'u')} return 0u; }
-fn landLies(c: VertexOutput) -> array<f32, 8> { return array<f32, 8>(c.lies0.x, c.lies0.y, c.lies0.z, c.lies0.w, c.lies1.x, c.lies1.y, c.lies1.z, c.lies1.w); }
-fn groundIs(c: VertexOutput, first: u32) -> f32 { var l = landLies(c); return l[min(first, 7u)]; }
+// (the last word of a ground's own vertex: the corner, with what lies there in it, as landVertex laid it)
+fn landLies(c: VertexOutput) -> VertexOutput { return c; }
+fn laid_(c: VertexOutput) -> array<f32, 8> { return array<f32, 8>(c.lies0.x, c.lies0.y, c.lies0.z, c.lies0.w, c.lies1.x, c.lies1.y, c.lies1.z, c.lies1.w); }
+fn groundIs(c: VertexOutput, first: u32) -> f32 { var l = laid_(c); return l[min(first, 7u)]; }
 fn groundOver(a: Surface, c: VertexOutput, meters: f32) -> Surface {
-  var l = landLies(c); var s = a; var most = 0.; var have = 0.;
+  var l = laid_(c); var s = a; var most = 0.; var have = 0.;
   for (var i = 0u; i < ${n}u; i++) { have += l[i]; }
   let bare = clamp(1. - have, 0., 1.);
   s.color = a.color * bare; s.normal = a.normal * bare; s.roughness = a.roughness * bare; s.metalness = a.metalness * bare; s.height = a.height * bare;

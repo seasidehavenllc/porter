@@ -435,7 +435,9 @@ export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn 
   // the shared declarations it reaches, lit and Painted_ included
   const deps = closure([VI, VO, ownText, vs, encode, cuts].join('\n'), pool)
   const code = [PRELUDE, placed ? 'var<private> place0_: vec4f; var<private> place1_: vec4f; var<private> place2_: vec4f;' : '', VI, VO, deps.map((d) => d.text).join('\n'), ownText, IO, vs, encode, cuts].join('\n')
-  return { code, cuts: !!cuts, vars: deps.filter((d) => d.kind === 'var').map((d) => d.name), voFields: userFields }
+  // which of the game's buffers each stage reads by itself (asked only where there are too many of them)
+  const stage = (...names) => new Set(closure(names.map((n) => own.get(n)?.text || '').join('\n'), pool).filter((d) => d.kind === 'var').map((d) => d.name))
+  return { code, stages: () => ({ corner: stage('vertex'), pixel: stage('fragment', 'keep') }), cuts: !!cuts, vars: deps.filter((d) => d.kind === 'var').map((d) => d.name), voFields: userFields }
 }
 
 export function wgslType(format) {

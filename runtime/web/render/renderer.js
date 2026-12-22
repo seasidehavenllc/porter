@@ -174,7 +174,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   if (!navigator.gpu) throw new Error('WebGPU is not available in this browser')
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
   if (!adapter) throw new Error('No WebGPU adapter')
-  const device = await adapter.requestDevice({ requiredLimits: { maxStorageBuffersPerShaderStage: Math.min(8, adapter.limits.maxStorageBuffersPerShaderStage) } }) // 8: what iPhones allow, so a desktop shows the same limit
+  const device = await adapter.requestDevice({ requiredLimits: { maxStorageBuffersPerShaderStage: adapter.limits.maxStorageBuffersPerShaderStage } }) // (iPhones allow 8; a computer more, and a game may use them)
   device.lost.then((i) => onError('gpu lost (' + i.reason + '): ' + i.message))
   const ctx = canvasEl.getContext('webgpu')
   const format = navigator.gpu.getPreferredCanvasFormat()
@@ -411,9 +411,13 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const makeBind0 = () => { bind0 = bindFor(camBuf, shadeTex); if (shadows) bindSun = bindFor(sunBuf, noShade) }
   makeBind0()
   if (surfaceNames.length) loadSurfaces(device, surfaceNames.map((n) => [n, surfacePaths.get(n)]), (m) => report('surfaces', m)).then((s2) => { surf = s2; makeBind0(); stats.surfaces = s2.loaded })
-  function group1(vars) {
+  function group1(vars, stages) {
     const used = vars.map((n) => [n, resources.get(n)]).filter(([, r]) => r && r.kind !== 'sampler')
-    const layout = device.createBindGroupLayout({ entries: used.map(([, r]) => ({ binding: r.binding, visibility: VF, ...(r.kind === 'texture' ? { texture: { viewDimension: r.view?.dimension || '2d', sampleType: r.sample || 'float' } } : { buffer: { type: r.kind === 'uniform' ? 'uniform' : 'read-only-storage' } }) })) })
+    // a stage may read eight storage buffers on a phone, two of them the porter's: with more than that, each is
+    // shown only to the stage that reads it
+    const st = stages && used.filter(([, r]) => r.kind === 'storage').length > 6 ? stages() : null
+    const seenBy = (n) => (!st || st.corner.has(n) === st.pixel.has(n) ? VF : st.corner.has(n) ? GPUShaderStage.VERTEX : GPUShaderStage.FRAGMENT)
+    const layout = device.createBindGroupLayout({ entries: used.map(([n, r]) => ({ binding: r.binding, visibility: seenBy(n), ...(r.kind === 'texture' ? { texture: { viewDimension: r.view?.dimension || '2d', sampleType: r.sample || 'float' } } : { buffer: { type: r.kind === 'uniform' ? 'uniform' : 'read-only-storage' } }) })) })
     const group = device.createBindGroup({ layout, entries: used.map(([, r]) => ({ binding: r.binding, resource: r.kind === 'texture' ? r.gpu.createView(r.view) : { buffer: r.gpu } })) })
     return { layout, group }
   }
@@ -590,7 +594,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       const line = code.split('\n')[e.lineNum - 1] || ''
       throw new Error(`${e.message.split('\n')[0]} @ ${line.slice(Math.max(0, e.linePos - 70), e.linePos + 110).trim()}`)
     }
-    const g1 = group1(vars)
+    const g1 = group1(vars, composed.stages)
     const P = mod.pipeline || {}
     const blend = P.blend
     const floats = vertexCount ? 0 : 3 + layout.reduce((s, a) => s + formatComponents(a.format), 0)
