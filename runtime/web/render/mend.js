@@ -60,6 +60,7 @@ export function mendLine(line, said, pos = 0, zeros = null) {
     if (!x || x.startsWith(to + '(')) return null
     return line.slice(0, a) + `${to}(${x})` + line.slice(b)
   }
+  if (/returned 'Painted_', expected 'vec4<f32>'/.test(said)) { const t = /return\s+(Painted_\s*\([\s\S]*\))\s*;/.exec(line); return t ? line.replace(t[0], () => `return lit(litOf_(${t[1]}));`) : null }
   m = /type mismatch for argument \d+ in call to '(\w+)', expected '(\w+)', got '(\w+)'/.exec(said)
   if (m && ((m[2] === 'Thing' && m[3] === 'VertexOutput') || (NUM[m[2]] && NUM[m[3]]))) {
     let a = pos, b = pos

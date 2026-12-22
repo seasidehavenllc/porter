@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { strays } from '../runtime/strays.js'
 import { LOCAL_JOBS } from '../runtime/jobs.js'
 const PORTER = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -34,7 +35,7 @@ export function ready(root, { seconds = 4 } = {}) {
   const env = { ...process.env }; for (const k in env) if (/TOKEN|KEY|SECRET/i.test(k)) delete env[k]
   const r = spawnSync(process.execPath, ['--import', './runtime/register.js', 'runtime/headless.js', path.resolve(root), String(seconds)], { cwd: PORTER, env, encoding: 'utf8', timeout: 90000 })
   const said = r.stdout || '', errors = Number(/Distinct errors: (\d+)/.exec(said)?.[1] ?? -1), loaded = /Loaded (\d+)\/(\d+) files/.exec(said)
-  return { ran: r.status === 0 && errors >= 0, errors, loaded: loaded ? [+loaded[1], +loaded[2]] : [0, 0], detail: said.split('\n').slice(said.split('\n').findIndex((l) => /Distinct errors/.test(l))).filter(Boolean), never: uses(NEVER), differs: uses(DIFFERS) }
+  return { ran: r.status === 0 && errors >= 0, errors, loaded: loaded ? [+loaded[1], +loaded[2]] : [0, 0], detail: said.split('\n').slice(said.split('\n').findIndex((l) => /Distinct errors/.test(l))).filter(Boolean), never: uses(NEVER), differs: [...(strays(path.resolve(root)).size ? [["Characters", "drawn by Porter's own builder, so close to Spawn's but not the same (the game holds only some of the library's character files; with all of them it uses those)"]] : []), ...uses(DIFFERS), ['Shadows', 'the sun casts them on a computer; a phone goes without, to stay fast']] }
 }
 export const verdict = (r) => (!r.ran ? 'It does not start.' : r.errors || r.loaded[0] < r.loaded[1] ? `It runs, with ${r.errors} kind${r.errors === 1 ? '' : 's'} of error.` : 'It runs with no errors.')
 export const short = (r) => [verdict(r), ...r.differs.map(([w, t]) => `Different: ${w}: ${t}.`), ...r.never.map(([w, t]) => `Not in an app: ${w}: ${t}.`)]

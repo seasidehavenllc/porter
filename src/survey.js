@@ -119,8 +119,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       await models(dir, g).catch(() => {})
       const r = await child(['node_modules/vite/bin/vite.js', 'build', '--config', 'web/vite.config.js'], { GAME: dir, OUT: out }, 90000)
       if (r.code !== 0) { built.push([g, 'did not build']); continue }
-      while (going.size >= 3) await Promise.race(going)
-      const one = child(['src/survey-see.js', dir, out], {}, 100000).then((s) => {
+      while (going.size >= 2) await Promise.race(going)
+      const one = child(['src/survey-see.js', dir, out], {}, 170000).then((s) => {
         built.push([g, /^SEEN (.*)$/m.exec(s.out)?.[1] || 'no answer'])
         for (const l of s.out.split('\n')) if (l.startsWith('SAID ')) note('screen', l.slice(5), g)
         fs.rmSync(out, { recursive: true, force: true }); going.delete(one)

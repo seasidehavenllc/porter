@@ -28,9 +28,9 @@ p.on('pageerror', (e) => said.add('page: ' + mask(e.message) + place(e.stack)))
 p.on('console', (m) => { const t = m.text(), lib = /no library module (lib\/[\w/]+)/.exec(t); if (lib) { said.add('nothing gives the module ' + lib[1]); return } if (/^porter: |validation|WebGPU|GPUValidation/i.test(t) && !/parsing WGSL|experimental/.test(t)) said.add(mask(t)) })
 await p.goto(`http://localhost:${srv.address().port}/?fresh`, { waitUntil: 'load' }).catch((e) => said.add('load: ' + e.message.split('\n')[0].slice(0, 80)))
 let s = null
-for (let i = 0; i < 30 && !(s?.draws !== undefined); i++) { await p.waitForTimeout(1500); s = await Promise.race([p.evaluate('(()=>{const r=globalThis.__porter?.renderer;return r?{...r.stats,problems:r.problems}:null})()').catch(() => null), new Promise((ok) => setTimeout(() => ok(s), 8000))]) }
+for (let i = 0; i < 60 && !(s?.draws !== undefined); i++) { await p.waitForTimeout(1500); s = await Promise.race([p.evaluate('(()=>{const r=globalThis.__porter?.renderer;return r?{...r.stats,problems:r.problems}:null})()').catch(() => null), new Promise((ok) => setTimeout(() => ok(s), 8000))]) }
 for (const [f, m] of s?.problems || []) said.add((/^(sky|post|textures|surfaces|land|lib|avatar|geometry)/.test(f) ? f.split('/')[0] : 'a part') + ': ' + mask(m))
 for (const n of s?.stubbed || []) if (!own(n)) said.add('nothing gives ' + tag(n))
-console.log('SEEN ' + (s ? `${s.draws ?? 'no'} draws, ${s.parts ?? 0} parts, ${s.fallbacks ?? 0} fallen back` : 'no picture'))
+console.log('SEEN ' + (s ? `${s.draws ?? 'no'} draws, ${s.parts ?? 0} parts, ${s.fallbacks ?? 0} fallen back` : 'no picture' + ((await p.evaluate('globalThis.__porter ? (__porter.renderer ? ", still making it" : ", still loading") : ", not begun"').catch(() => ', busy')))))
 for (const l of [...said].slice(0, 40)) console.log('SAID ' + l.replace(/\s+/g, ' ').slice(0, 600))
 process.exit(0)

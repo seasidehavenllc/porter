@@ -21,7 +21,7 @@ import { EMIT, emitPart, emitRows, fillEmit } from './emit.js'
 import { finishes } from '../../finishes.js'
 import { RIGS, rigOfThing, rig } from '../../rigs.js'
 import { mendLine, restOf } from './mend.js'
-import { withShadows, SUN_REACH, PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix, fixLogicMix, renameReserved, unreserved } from './wgsl.js'
+import { withShadows, SUN_REACH, PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix, fixLogicMix, renameReserved, unreserved, OWN_FUNCTIONS } from './wgsl.js'
 
 // the land: world-space cubes, each wearing the surface its voxel() names, else the land's dye
 const LAND_SHADER = `
@@ -294,7 +294,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     accessors.push(`fn ${n}_k(i: u32) -> Thing { if (i >= ${n}_count()) { return Thing(0xffffffffu); } return Thing(u32(things_[${b} + 1u + i])); }`)
   }
   const queryData = new Float32Array(queries.length * QCAP)
-  addPool(accessors.join('\n'))
+  addPool(accessors.filter((a) => !OWN_FUNCTIONS.has(/^fn (\w+)/.exec(a)?.[1])).join('\n'))
   addPool(builtins(slotSize))
   if (!pool.has('Lit')) addPool(DEFAULT_LIT.split('\n')[0])
   if (!pool.has('lit')) addPool(DEFAULT_LIT.split('\n')[1])
@@ -454,6 +454,26 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const materialText = fixText(material())
   // indexBuffer: a buffer of the game's says which corner each corner is
   const cornersOf = (mod, count) => { const b = mod.indexBuffer, n = Array.isArray(b) ? b[0] : b; return typeof n === 'string' && count && pool.has(n) ? `u32(${n}[${Number(Array.isArray(b) ? b[1] : 0) || 0}u + inst.y * ${count}u + vi])` : '' }
+  // a name nothing gives, given a zero, takes whatever it is called with. true when the error was of that kind
+  const stubTakes = new Map(), asked = new Set()
+  // (the values a line asks about with && or ||)
+  const noteAsked = (e, code) => { for (const m of (code.split('\n')[e.lineNum - 1] || '').matchAll(/(?:(?:&&|\|\||[(!])\s*)([A-Za-z_]\w*)\s*(?=&&|\|\||\))|(?:&&|\|\|)\s*([A-Za-z_]\w*)\s*[;)]/g)) asked.add(m[1] || m[2]); return true }
+  function stubFits(said) {
+    const n = /in call to '(\w+)'/.exec(said)?.[1]
+    if (n && stubbed.has(n) && pool.get(n)?.kind === 'fn') {
+      const T = { f32: 'f32', i32: 'i32', u32: 'u32', bool: 'bool' }, takes = stubTakes.get(n) || ['Thing']
+      const wrong = /type mismatch for argument (\d+) in call to '\w+', expected '[^']+', got '([^']+)'/.exec(said), more = /too many arguments in call to '\w+', expected \d+, got (\d+)/.exec(said)
+      if (wrong) { const i = +wrong[1] - 1, t = T[wrong[2]] || (/^(vec[234]<[fiu]32>|mat\dx\d<f32>|[A-Z]\w*)$/.test(wrong[2]) ? wrong[2] : /^abstract-int/.test(wrong[2]) ? 'i32' : 'f32'); if (takes[i] === t) return false; takes[i] = t }
+      else if (more) while (takes.length < +more[1]) takes.push('u32')
+      else return false
+      stubTakes.set(n, takes)
+      for (const it of topLevel(`fn ${n}(${takes.map((t, i) => `a${i}: ${t}`).join(', ')}) -> f32 { return 0.; }`)) pool.set(it.name, it)
+      return true
+    }
+    // a value no file gives, asked whether it is so: it isn't
+    if (/operator (&&|\|\||!) ?\(/.test(said) || /operator ?(&&|\|\|)/.test(said)) { let any = false; for (const v of stubbed) { const it = pool.get(v); if (it && it.kind !== 'fn' && / = 0\.;/.test(it.text) && asked.has(v)) { for (const q of topLevel(`const ${v} = false;`)) pool.set(q.name, q); any = true } } return any }
+    return false
+  }
   // a line said loosely put strictly, where it lives: the text given, or a shared item. the text, or null
   function mend(e, said, code, text) {
     const line = code.split('\n')[e.lineNum - 1] || ''
@@ -507,6 +527,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
         if (unfit && libPool.has(unfit[1]) && pool.get(unfit[1])?.text !== libPool.get(unfit[1]).text && !swapped.has(unfit[1])) {
           swapped.add(unfit[1]); pool.delete(unfit[1]); fromLibrary(unfit[1]); fixedAny = true; continue
         }
+        if (noteAsked(e, code) && stubFits(said)) { fixedAny = true; continue }
         // a name no file defines, called with more than the thing: its zero takes numbers after it
         const more = /too many arguments in call to '(\w+)', expected 1, got (\d+)/.exec(said)
         if (more && stubbed.has(more[1])) {
@@ -541,7 +562,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     if (errs.length) {
       const e = errs[0]
       const line = code.split('\n')[e.lineNum - 1] || ''
-      throw new Error(`${e.message.split('\n')[0]} @ ${line.trim().slice(0, 160)}`)
+      throw new Error(`${e.message.split('\n')[0]} @ ${line.slice(Math.max(0, e.linePos - 70), e.linePos + 110).trim()}`)
     }
     const g1 = group1(vars)
     const P = mod.pipeline || {}
@@ -642,13 +663,14 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
           if (/unresolved value/.test(said)) { stubbed.add(miss); addPool(`const ${miss} = ${/^is[A-Z]/.test(miss) ? 'false' : '0.'};`); fixed = true }
           continue
         }
+        if (noteAsked(e, code) && stubFits(said)) { fixed = true; continue }
         if (mended.has(e.lineNum)) continue
         const t = mend(e, said, code, text)
         if (t !== null) { mended.add(e.lineNum); text = t; fixed = true }
       }
       if (fixed) return fullscreen(text, target, extraGroup, plain, tries + 1)
     }
-    if (errs.length) throw new Error(errs[0].message.split('\n')[0] + ' @ ' + (code.split('\n')[errs[0].lineNum - 1] || '').trim().slice(0, 160))
+    if (errs.length) throw new Error(errs[0].message.split('\n')[0] + ' @ ' + (code.split('\n')[errs[0].lineNum - 1] || '').slice(Math.max(0, errs[0].linePos - 70), errs[0].linePos + 110).trim())
     const g1 = group1(vars)
     const layouts = [layout0, g1.layout]
     let g2l = null

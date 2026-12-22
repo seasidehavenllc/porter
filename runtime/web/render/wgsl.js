@@ -142,6 +142,10 @@ fn rotate(v: vec3f, k: Thing) -> vec3f {
 // (a file drawn once is of no thing: its places are meters)
 fn toWorld(p: vec3f, k: Thing) -> vec3f { if (k.slot == 0xffffffffu) { return p; } return rotate(p * vec3f(size_x(k), size_y(k), size_z(k)), k) + vec3f(at_x(k), at_y(k), at_z(k)); }
 fn worldNormal(n: vec3f, k: Thing) -> vec3f { return normalize(rotate(n / max(abs(vec3f(size_x(k), size_y(k), size_z(k))), vec3f(1e-6)), k)); }
+// what shapes and paints everyone, until a game says its own
+fn avatarAt(at: vec3f, k: Thing, rest: vec3f, worn: f32) -> vec3f { return at; }
+fn avatarOver(color: vec3f, k: Thing, rest: vec3f, facing: f32, pixel: vec2f) -> vec3f { return color; }
+fn avatarTall(k: Thing) -> f32 { return size_y(k); }
 // lib/noise in a shader, as its JavaScript: -1 to 1
 fn latticeN_(p: vec3i) -> f32 { var n = p.x * 374761393 + p.y * 668265263 + p.z * 1440662683; n = (n ^ i32(u32(n) >> 13u)) * 1274126177; return f32(u32(n) ^ (u32(n) >> 16u)) / 4294967295.; }
 fn noise2(x: f32, y: f32) -> f32 { let t = fract(vec2f(x, y)); let f = round(vec2f(x, y) - t); let s = t * t * (3. - 2. * t); let i = vec3i(vec2i(f), 0);
@@ -423,7 +427,15 @@ export function formatComponents(format) { const m = /x(\d)$/.exec(format); retu
 export const RESERVED = new Set('NULL Self abstract active alignas alignof as asm asm_fragment async attribute auto await become cast catch class co_await co_return co_yield coherent column_major common compile compile_fragment concept const_cast consteval constexpr constinit crate debugger decltype delete demote demote_to_helper do dynamic_cast enum explicit export extends extern external filter final finally friend from fxgroup get goto groupshared highp impl implements import inline instanceof interface layout lowp macro macro_rules match mediump meta mod module move mut mutable namespace new nil noexcept noinline nointerpolation non_coherent noncoherent noperspective null nullptr of operator package packoffset partition pass patch pixelfragment precise precision premerge priv protected pub public readonly ref regardless register reinterpret_cast require resource restrict self set shared sizeof smooth snorm static static_assert static_cast std subroutine super target template this thread_local throw trait try type typedef typeid typename typeof union unless unorm unsafe unsized use using varying virtual volatile wgsl where with writeonly yield'.split(' '))
 const RESERVED_RE = new RegExp(`(?<![\\w@])(${[...RESERVED].join('|')})(?!\\w)`, 'g')
 export const unreserved = (n) => (RESERVED.has(n) ? n + '_r_' : n)
-export function renameReserved(code) { return code.replace(RESERVED_RE, '$1_r_') }
+// (and a word of the language itself, given to a value: `let loop = ...`, though not where it is the word: `loop {`)
+const WORD = /\b(?:let|var|const)\s+(loop|while|for|switch|case|default|break|continue|continuing|discard|if|else|return|fn|struct|alias|override|enable|requires|diagnostic)\s*[:=]/g
+export function renameReserved(code) {
+  code = code.replace(RESERVED_RE, '$1_r_')
+  for (const w of new Set([...code.matchAll(WORD)].map((m) => m[1]))) code = code.replace(new RegExp(`(?<![\\w@.])${w}\\b(?!\\s*[{(])`, 'g'), w + '_r_')
+  return code
+}
+// WGSL's own functions: a field of the same name doesn't take their place
+export const OWN_FUNCTIONS = new Set('abs acos acosh all any asin asinh atan atan2 atanh bitcast ceil clamp cos cosh cross degrees determinant distance dot dpdx dpdy exp exp2 faceForward floor fma fract frexp fwidth inverseSqrt ldexp length log log2 max min mix modf normalize pow quantizeToF16 radians reflect refract reverseBits round saturate select sign sin sinh smoothstep sqrt step tan tanh transpose trunc'.split(' '))
 
 // && and || together, which WGSL wants bracketed: each run of && between ||s in brackets, as it binds
 export function fixLogicMix(code) {

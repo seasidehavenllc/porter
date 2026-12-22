@@ -35,7 +35,16 @@ const unnamed = (text) => {
   }
   return o.join('')
 }
-const callers = (mine, g) => mine.filter((m) => m[1].startsWith(root + '/') && m !== g).slice(0, 2).map((m) => ' ^^ ' + masked(m[1], +m[2]) + origins(m[1], +m[2])).join('')
+// what a value was asked of: the function's own lines, wherever in the game it stands
+const askedOf = (file, line) => {
+  const o = [], l = fs.readFileSync(file, 'utf8').split('\n')[line - 1] || ''
+  for (const m of l.matchAll(/=\s*([A-Za-z_$][\w$]*)\s*\(/g)) for (const f of gameFiles(root).js) {
+    const t = fs.readFileSync(f, 'utf8').split('\n'), i = t.findIndex((x) => new RegExp('(function\\s+|const\\s+|let\\s+)' + m[1].replace(/\$/g, '\\$') + '\\s*[=(]').test(x)); if (i < 0) continue
+    o.push(' [asked of: ' + [0, 1, 2, 3].map((k) => masked(f, i + 1 + k)).join(' / ').slice(0, 420) + ']'); break
+  }
+  return o.slice(0, 2).join('')
+}
+const callers = (mine, g) => mine.filter((m) => m[1].startsWith(root + '/') && m !== g).slice(0, 2).map((m) => ' ^^ ' + masked(m[1], +m[2]) + askedOf(m[1], +m[2]) + origins(m[1], +m[2])).join('')
 const out = new Set()
 const tell = (where, e) => {
   const frames = String(e?.stack || '').split('\n').slice(1), mine = frames.map((l) => /(?:file:\/\/)?(\/[^\s):]+\.m?js)(?:\?[^:]*)?:(\d+)/.exec(l)).filter(Boolean)
