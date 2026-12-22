@@ -39,6 +39,7 @@ ${has('vertex') ? '' : `fn vertex(v: VertexInput, k: Thing) -> VertexOutput {
   return o;
 }`}
 fn modelColor${id}_(c: VertexOutput) -> vec4f { ${vo ? `let p = ${look('c.glow.w')}; let shown = select(vec4f(1.), vec4f(srgbIn_(p.rgb), p.a), c.glow.w >= 0.); return vec4f(c.color.rgb, 1.) * vec4f(shown.rgb, shown.a * c.color.a);` : 'return vec4f(1.);'} }
+${has('painted') ? '' : `fn painted(c: VertexOutput) -> vec4f { return modelColor${id}_(c); }`}
 ${has('fragment') ? '' : `fn fragment(c: VertexOutput) -> Painted_ {
   let base = modelColor${id}_(c);
   var color = base.rgb;

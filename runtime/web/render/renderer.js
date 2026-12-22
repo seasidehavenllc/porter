@@ -20,6 +20,7 @@ import { modelOf, loadedModels } from '../../models.js'
 import { EMIT, emitPart, emitRows, fillEmit } from './emit.js'
 import { finishes } from '../../finishes.js'
 import { RIGS, rigOfThing, rig } from '../../rigs.js'
+import { mendLine, restOf } from './mend.js'
 import { withShadows, SUN_REACH, PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix, fixLogicMix, renameReserved, unreserved } from './wgsl.js'
 
 // the land: world-space cubes, each wearing the surface its voxel() names, else the land's dye
@@ -453,6 +454,24 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const materialText = fixText(material())
   // indexBuffer: a buffer of the game's says which corner each corner is
   const cornersOf = (mod, count) => { const b = mod.indexBuffer, n = Array.isArray(b) ? b[0] : b; return typeof n === 'string' && count && pool.has(n) ? `u32(${n}[${Number(Array.isArray(b) ? b[1] : 0) || 0}u + inst.y * ${count}u + vi])` : '' }
+  // a line said loosely put strictly, where it lives: the text given, or a shared item. the text, or null
+  function mend(e, said, code, text) {
+    const line = code.split('\n')[e.lineNum - 1] || ''
+    const to = mendLine(line, said, Math.max(0, (e.linePos || 1) - 1), (n, from, all) => restOf(pool.get(n)?.text || (code.match(new RegExp('struct\\s+' + n + '\\s*\\{[^}]*\\}')) || [''])[0], from, all))
+    if (!to || to === line) return null
+    // (a file's own names are changed as it is composed, so only the stretch that differs has to be found)
+    let a = 0; while (a < line.length && line[a] === to[a]) a++
+    let b = 0; while (b < line.length - a && b < to.length - a && line[line.length - 1 - b] === to[to.length - 1 - b]) b++
+    const tryOn = (t) => {
+      if (t.includes(line.trim())) return t.replace(line.trim(), () => to.trim())
+      for (const pad of [60, 30, 15]) { const l = Math.max(0, a - pad), r = Math.min(line.length, line.length - b + pad), from = line.slice(l, r), i = t.indexOf(from); if (from.length > 8 && i >= 0 && t.indexOf(from, i + 1) < 0) return t.slice(0, i) + to.slice(l, to.length - (line.length - r)) + t.slice(i + from.length) }
+      return null
+    }
+    const own = tryOn(text)
+    if (own !== null) return own
+    for (const it of pool.values()) { const t = tryOn(it.text); if (t !== null) { it.text = t; return text } }
+    return null
+  }
   async function makePipeline(name, mod, shaderText, fallback, tries) {
     const isStd = !mod.attributes || mod.attributes === LIB_ATTRS || JSON.stringify(mod.attributes) === JSON.stringify(LIB_ATTRS)
     const vertexCount = typeof mod.vertexCount === 'number' && typeof mod.mesh !== 'function' ? mod.vertexCount : 0
@@ -467,6 +486,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     // fixes for what the game's own compiler allowed: '!x' on a number means x == 0; a name no
     // file defines gets a zero. Each fix is applied where the line lives: the file or a shared item.
     if (errs.length && (tries || 0) < 120) { // (Safari tells one error a compile, so as many tries as there are fixes)
+      const mended = new Set()
       let text = shaderText, fixedAny = false
       for (const e of errs) {
         const said = saidAs(e, code)
@@ -478,6 +498,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
           else if (!pool.has(miss) && !fromLibrary(miss)) { stubbed.add(miss); addPool(value ? `const ${miss} = ${/^is[A-Z]/.test(miss) ? 'false' : '0.'};` : `fn ${miss}(k: Thing) -> f32 { return 0.; }`) }
           fixedAny = true; continue
         }
+        // (each error tells its place in the line as it was, so one mend a line)
+        if (!mended.has(e.lineNum)) { const t = mend(e, said, code, text); if (t !== null) { mended.add(e.lineNum); text = t; fixedAny = true; continue } }
         // a call that does not fit the porter's own function of that name, where the game's ejected library
         // has its own: the library's is the one the game was written for
         const unfit = /(?:type mismatch for argument \d+ in call to|too (?:many|few) arguments in call to) '(\w+)'/.exec(said)
@@ -518,7 +540,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     if (errs.length) {
       const e = errs[0]
       const line = code.split('\n')[e.lineNum - 1] || ''
-      throw new Error(`${e.message} @ ${line.trim().slice(0, 160)}`)
+      throw new Error(`${e.message.split('\n')[0]} @ ${line.trim().slice(0, 160)}`)
     }
     const g1 = group1(vars)
     const P = mod.pipeline || {}
@@ -600,7 +622,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
 
   // sky and post: fullscreen passes made from the game's fn sky, fn post and fn tonemap
   const hasFn = (n) => pool.get(n)?.kind === 'fn'
-  async function fullscreen(body, target, extraGroup, plain) {
+  async function fullscreen(body, target, extraGroup, plain, tries = 0) {
     const VI = 'struct VertexInput { at: vec3f }\nstruct VertexOutput { at: vec3f, normal: vec3f, thing: Thing, pixel: vec4f, frontFacing: bool, instanceIndex: u32 }'
     const vsText = `@vertex fn vs_(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(fullscreen(i).xy, 1., 1.); }`
     const deps = closure(body + vsText, pool)
@@ -608,7 +630,24 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     const code = [PRELUDE, VI, deps.map((d) => d.text).join('\n'), extraGroup ? '@group(2) @binding(0) var hdr_: texture_2d<f32>;' : '', vsText, body].join('\n')
     const module = device.createShaderModule({ code })
     const errs = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
-    if (errs.length) throw new Error(errs[0].message + ' @ ' + (code.split('\n')[errs[0].lineNum - 1] || '').trim().slice(0, 160))
+    if (errs.length && tries < 60) {
+      let text = body, fixed = false
+      const mended = new Set()
+      for (const e of errs) {
+        const said = saidAs(e, code), miss = /(?:unresolved (?:call target|value|identifier|function)|undeclared identifier|use of undeclared function) '(\w+)'/.exec(said)?.[1]
+        if (miss) {
+          if (pool.has(miss) || fromLibrary(miss)) { fixed = true; continue }
+          if (looseConsts.has(miss)) { addPool(looseConsts.get(miss)); fixed = true; continue }
+          if (/unresolved value/.test(said)) { stubbed.add(miss); addPool(`const ${miss} = ${/^is[A-Z]/.test(miss) ? 'false' : '0.'};`); fixed = true }
+          continue
+        }
+        if (mended.has(e.lineNum)) continue
+        const t = mend(e, said, code, text)
+        if (t !== null) { mended.add(e.lineNum); text = t; fixed = true }
+      }
+      if (fixed) return fullscreen(text, target, extraGroup, plain, tries + 1)
+    }
+    if (errs.length) throw new Error(errs[0].message.split('\n')[0] + ' @ ' + (code.split('\n')[errs[0].lineNum - 1] || '').trim().slice(0, 160))
     const g1 = group1(vars)
     const layouts = [layout0, g1.layout]
     let g2l = null

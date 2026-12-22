@@ -12,6 +12,7 @@ visit(game, '')
 const WORDS = new Set('fn let var const return struct if else for loop switch true false discard unresolved call target value identifier type function cannot be no matching to operator argument expected got found in for and or not the a an of shader overlay mesh compile error invalid too many few arguments constructor missing attribute duplicate redeclaration declaration declared recursive cyclic dependency fallback post sky land ground textures surfaces undefined null is reading properties read struct member swizzle must have assign vertex fragment keep load Load failed could start stopped by as with from entry point resource binding buffers limit exceeds maximum per stage storage buffer texture sampler bind group layout pipeline validation while calling Device create Render Pipeline Async'.split(' '))
 const ENGINE = new Set(fs.readFileSync(new URL('../runtime/web/render/wgsl.js', import.meta.url), 'utf8').match(/[A-Za-z_]\w*/g))
 const hide = (n) => (WORDS.has(n) || ENGINE.has(n) || /^(vec|mat|f32|i32|u32|array|ptr|avatar|motion|bone|light|shadow|surface|camera|fog|texture|land|sky|portal|water|sdf|abstract)/i.test(n) ? n : '_')
+for (const d of ['runtime', 'runtime/web/render', 'runtime/lib', 'runtime/lib/avatar', 'runtime/lib/motion', 'web']) for (const f of fs.readdirSync(new URL('../' + d + '/', import.meta.url))) if (f.endsWith('.js')) for (const n of fs.readFileSync(new URL('../' + d + '/' + f, import.meta.url), 'utf8').match(/[A-Za-z_]\w*/g)) ENGINE.add(n)
 const own = (n) => [...props].some((p) => n === p || n.startsWith(p + '_'))
 // a name nothing gives is told by its hash: a library's can be found by it, a game's own stays unread
 const tag = (n) => (hide(n) !== '_' ? n : '#' + createHash('sha1').update(n).digest('hex').slice(0, 8))
@@ -21,13 +22,15 @@ const srv = http.createServer((q, r) => { const f = path.join(dir, path.normaliz
 await new Promise((ok) => srv.listen(0, ok))
 const b = await chromium.launch({ ...(process.env.CHROME ? { channel: 'chrome' } : {}), args: ['--no-sandbox', '--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader'] })
 const p = await b.newPage({ viewport: { width: 320, height: 180 } }), said = new Set()
-p.on('pageerror', (e) => said.add('page: ' + mask(e.message)))
-p.on('console', (m) => { const t = m.text(); if (/^porter: |validation|WebGPU|GPUValidation/i.test(t) && !/parsing WGSL|experimental/.test(t)) said.add(mask(t)) })
+// where a page's error was thrown: that stretch of the built page, its names masked
+const place = (stack) => (String(stack).match(/https?:\/\/[^\s)]+:\d+:\d+/g) || []).slice(0, 3).map((u) => { const m = /\/([^/?]+\.js)[^:]*:(\d+):(\d+)$/.exec(u), f = m && [path.join(dir, 'assets', m[1]), path.join(dir, m[1])].find((x) => fs.existsSync(x)); return f ? ' <= ' + mask((fs.readFileSync(f, 'utf8').split('\n')[m[2] - 1] || '').slice(Math.max(0, m[3] - 70), +m[3] + 50).replace(/(["'`])(?:(?!\1).)*\1/g, "''")) : '' }).join('')
+p.on('pageerror', (e) => said.add('page: ' + mask(e.message) + place(e.stack)))
+p.on('console', (m) => { const t = m.text(), lib = /no library module (lib\/[\w/]+)/.exec(t); if (lib) { said.add('nothing gives the module ' + lib[1]); return } if (/^porter: |validation|WebGPU|GPUValidation/i.test(t) && !/parsing WGSL|experimental/.test(t)) said.add(mask(t)) })
 await p.goto(`http://localhost:${srv.address().port}/?fresh`, { waitUntil: 'load' }).catch((e) => said.add('load: ' + e.message.split('\n')[0].slice(0, 80)))
 let s = null
 for (let i = 0; i < 30 && !(s?.draws !== undefined); i++) { await p.waitForTimeout(1500); s = await Promise.race([p.evaluate('(()=>{const r=globalThis.__porter?.renderer;return r?{...r.stats,problems:r.problems}:null})()').catch(() => null), new Promise((ok) => setTimeout(() => ok(s), 8000))]) }
 for (const [f, m] of s?.problems || []) said.add((/^(sky|post|textures|surfaces|land|lib|avatar|geometry)/.test(f) ? f.split('/')[0] : 'a part') + ': ' + mask(m))
 for (const n of s?.stubbed || []) if (!own(n)) said.add('nothing gives ' + tag(n))
 console.log('SEEN ' + (s ? `${s.draws ?? 'no'} draws, ${s.parts ?? 0} parts, ${s.fallbacks ?? 0} fallen back` : 'no picture'))
-for (const l of [...said].slice(0, 40)) console.log('SAID ' + l.replace(/\s+/g, ' ').slice(0, 260))
+for (const l of [...said].slice(0, 40)) console.log('SAID ' + l.replace(/\s+/g, ' ').slice(0, 600))
 process.exit(0)
