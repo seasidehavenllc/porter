@@ -160,8 +160,12 @@ function remove(t, rec) {
 }
 
 // Bodies follow their things: made, reshaped, moved or taken away as the things are.
+let lastStamp = ''
 export function syncBodies() {
   syncSolids()
+  // (nothing written, come or gone since the last look: a thousand rays in one step look once)
+  const stamp = W.version + ':' + W.nextId + ':' + W.things.size + ':' + bodies.size
+  if (stamp === lastStamp) return
   const now = ++syncs
   for (const t of having('physics/body', 'at')) {
     let rec = bodies.get(t)
@@ -200,6 +204,7 @@ export function syncBodies() {
     mark(rec, v)
   }
   for (const [t, rec] of bodies) if (rec.seen !== now || !t.__alive) remove(t, rec)
+  lastStamp = W.version + ':' + W.nextId + ':' + W.things.size + ':' + bodies.size
 }
 
 // a thing's collider: its drawn triangles; its box when its shape can't be told; null when it draws nothing
@@ -434,6 +439,20 @@ export function raycast(from, dir, far = 1000, skip) {
 }
 
 export function physicsStats() { let n = 0; for (const p of places.values()) n += p.world.colliders.len(); return { places: places.size, lands: [...places.values()].filter((p) => p.ground).map((p) => p.space), bodies: bodies.size, solids: solids.size, colliders: n } }
-export function resetPhysics() { for (const p of places.values()) p.world.free(); places.clear(); bodies.clear(); solids.clear(); joints.clear(); contacts.length = 0 }
+// whether an upright post (its middle, its radius, its height) stands in anything solid
+export function blocked(space, x, y, z, radius, height, skip) {
+  syncBodies()
+  const p = withLand(places.get(space) || place(space))
+  const hit = p.world.intersectionWithShape({ x, y, z }, { x: 0, y: 0, z: 0, w: 1 }, new RAPIER.Cylinder(Math.max(0.01, height / 2), radius), undefined, undefined, undefined, undefined, (c) => {
+    if (p.ground.has(c.handle)) return !p.pieces
+    const t = p.handles.get(c.handle)
+    if (!t) return true
+    if (t.passable === true && t['physics/body'] === undefined) return false
+    return !(skip && skip(t))
+  })
+  if (hit) return true
+  return !!p.pieces && (!!deep.ray(space, x - radius, y, z, 1, 0, 0, radius * 2) || !!deep.ray(space, x, y, z - radius, 0, 0, 1, radius * 2))
+}
+export function resetPhysics() { lastStamp = ''; for (const p of places.values()) p.world.free(); places.clear(); bodies.clear(); solids.clear(); joints.clear(); contacts.length = 0 }
 // for looking into: each drawn solid, what it is and where its box is
 export function solidList() { const o = []; for (const [t, r] of solids) { const k = Object.keys(t).filter((n) => !n.startsWith('__') && n !== 'at' && n !== 'size' && n !== 'rotation'); o.push({ id: t.__id, kinds: k.slice(0, 8).join(','), key: String(r.key).slice(0, 60), box: !!r.box, space: r.space, at: [t.at.x, t.at.y, t.at.z].map((v) => +v.toFixed(2)), size: [r.sx, r.sy, r.sz].map((v) => +(+v).toFixed(2)) }) } return o }

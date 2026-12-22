@@ -62,6 +62,8 @@ export function mendLine(line, said, pos = 0, zeros = null) {
   }
   if (/returned 'Painted_', expected 'vec4<f32>'/.test(said)) { const t = /return\s+(Painted_\s*\([\s\S]*\))\s*;/.exec(line); return t ? line.replace(t[0], () => `return lit(litOf_(${t[1]}));`) : null }
   m = /type mismatch for argument \d+ in call to '(\w+)', expected '(\w+)', got '(\w+)'/.exec(said)
+  // a thing kept as its number
+  if (m && m[2] === 'Thing' && NUM[m[3]]) { const t = line.replace(new RegExp('\\b' + m[1] + '\\s*\\(\\s*([\\w.]+)(?=\\s*[,)])', 'g'), (a, x) => a.slice(0, a.length - x.length) + `T_(f32(${x}))`); return t === line ? null : t }
   if (m && ((m[2] === 'Thing' && m[3] === 'VertexOutput') || (NUM[m[2]] && NUM[m[3]]))) {
     let a = pos, b = pos
     if (m[2] === 'Thing') { const c = new RegExp('\\b' + m[1] + '\\s*\\(\\s*(\\w+)(?=\\s*[,)])').exec(line); if (!c) return null; b = c.index + c[0].length; return line.slice(0, b) + '.thing' + line.slice(b) }

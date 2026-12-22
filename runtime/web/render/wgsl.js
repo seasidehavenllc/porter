@@ -236,12 +236,13 @@ fn faceView_(n: vec3f, at: vec3f) -> vec3f { let m = normalize(n); return select
 // a store surface, laid on in world space from three sides, every 'meters'; no derivatives, so it
 // can be read anywhere in a fragment: its level comes from the distance
 struct Surface { color: vec3f, normal: vec3f, roughness: f32, metalness: f32, height: f32 }
-fn surfaceAt_(name: u32, at: vec3f, n0: vec3f, meters: f32) -> Surface {
+fn surfaceAt_(name: u32, at: vec3f, n0: vec3f, meters: f32) -> Surface { return surfaceNear_(name, at, n0, meters, distance(at, camera.at)); }
+fn surfaceNear_(name: u32, at: vec3f, n0: vec3f, meters: f32, away: f32) -> Surface {
   let n = normalize(n0);
   var w = pow(abs(n), vec3f(4.)); w = w / max(w.x + w.y + w.z, 1e-4);
   let layer = i32(min(name, textureNumLayers(surfColor_) - 1u));
   let m = max(meters, 1e-3);
-  let foot = distance(at, camera.at) * 2. * tan(camera.fov * .5) / max(camera.resolution.y, 1.) / m * 512.;
+  let foot = away * 2. * tan(camera.fov * .5) / max(camera.resolution.y, 1.) / m * 512.;
   let lod = clamp(log2(max(foot, 1e-4)), 0., 9.);
   let ux = at.zy / m; let uy = at.xz / m; let uz = at.xy / m;
   let c = textureSampleLevel(surfColor_, repeatSampler, ux, layer, lod).rgb * w.x + textureSampleLevel(surfColor_, repeatSampler, uy, layer, lod).rgb * w.y + textureSampleLevel(surfColor_, repeatSampler, uz, layer, lod).rgb * w.z;
@@ -255,10 +256,23 @@ fn surfaceAt_(name: u32, at: vec3f, n0: vec3f, meters: f32) -> Surface {
   s.roughness = o.r; s.metalness = o.g; s.height = o.b;
   return s;
 }
+// the same laid on a thing itself, turning with it: its tiles stay in line on every side
+fn surfaceTiled(name: u32, c: VertexOutput, at: vec3f, meters: f32) -> Surface {
+  var s = surfaceNear_(name, at, unrotate_(faceView_(c.normal, c.at), c.thing), meters, distance(c.at, camera.at));
+  s.normal = rotate(s.normal, c.thing);
+  return s;
+}
+// two surfaces, the higher of them showing, over a seam as wide as said
+fn blend(a: Surface, b: Surface, t: f32, seam: f32) -> Surface {
+  let k = clamp((b.height + t * 2. - 1. - a.height) / max(seam, 1e-3) * .5 + .5, 0., 1.) * step(1e-4, t); let m = select(k, 1., t >= 1.);
+  return Surface(mix(a.color, b.color, m), normalize(mix(a.normal, b.normal, m)), mix(a.roughness, b.roughness, m), mix(a.metalness, b.metalness, m), mix(a.height, b.height, m));
+}
 // lib/light, the porter's own: a sun from a light/sun thing, lamps from light/lamp things
 fn sunDirection() -> vec3f { return normalize(camera.sun.xyz); }
 fn sunlight(at: vec3f, normal: vec3f) -> vec3f { return camera.sunColor.rgb * max(dot(normal, sunDirection()), 0.) * sunReach(at + normal * .03); }
 fn sunReach(at: vec3f) -> f32 { return 1.; }
+// how much of a light one way a surface sends back along another: a spot, small where it is smooth
+fn glint(way: vec3f, to: vec3f, rough: f32) -> f32 { let tight = 2. / max(rough * rough, .0005); return pow(max(dot(normalize(way), normalize(to)), 0.), tight) * min(tight * .02 + .1, 4.); }
 // what a surface sends back of the lamps along a way, the narrower the smoother it is
 fn lampsAt(at: vec3f, normal: vec3f, way: vec3f, rough: f32) -> vec3f {
   var sum = vec3f(0.); let tight = 2. / max(rough * rough, .0005);
@@ -445,7 +459,7 @@ export function renameReserved(code) {
   return code
 }
 // WGSL's own functions: a field of the same name doesn't take their place
-export const OWN_FUNCTIONS = new Set('abs acos acosh all any asin asinh atan atan2 atanh bitcast ceil clamp cos cosh cross degrees determinant distance dot dpdx dpdy exp exp2 faceForward floor fma fract frexp fwidth inverseSqrt ldexp length log log2 max min mix modf normalize pow quantizeToF16 radians reflect refract reverseBits round saturate select sign sin sinh smoothstep sqrt step tan tanh transpose trunc'.split(' '))
+export const OWN_FUNCTIONS = new Set('abs acos acosh all any asin asinh atan atan2 atanh bitcast ceil clamp cos cosh cross degrees determinant distance dot dpdx dpdy exp exp2 faceForward floor fma fract frexp fwidth glint inverseSqrt ldexp length log log2 max min mix modf normalize pow quantizeToF16 radians reflect refract reverseBits round saturate select sign sin sinh smoothstep sqrt step tan tanh transpose trunc'.split(' '))
 
 // && and || together, which WGSL wants bracketed: each run of && between ||s in brackets, as it binds
 export function fixLogicMix(code) {

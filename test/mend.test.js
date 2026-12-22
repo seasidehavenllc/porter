@@ -17,3 +17,6 @@ test('shaders said loosely are put strictly', () => {
   l = 'return lit(Lit(g, c.at, vec3f(0., 1., 0.)));'
   assert.equal(mendLine(l, 'structure constructor has too few inputs: expected 6, found 3', 0, (n, a, b) => (n === 'Lit' ? restOf(S, a, b) : null)), 'return lit(Lit(g, c.at, vec3f(0., 1., 0.), .9, f32(), vec3f()));')
 })
+test('a thing kept as its number is read as the thing', () => {
+  assert.equal(mendLine('let p=vec3f(at_x(w),0.,at_x(w));', "type mismatch for argument 1 in call to 'at_x', expected 'Thing', got 'f32'", 13), 'let p=vec3f(at_x(T_(f32(w))),0.,at_x(T_(f32(w))));')
+})
