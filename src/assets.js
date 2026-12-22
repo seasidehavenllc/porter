@@ -1,6 +1,7 @@
 // porter assets <game>: a game's store files (the "cdn/..." names its code writes) downloaded once
 // into the porter's cache, so a port carries them and runs with no connection to Spawn.
 // Surfaces (.pbr.json) bring their maps; the copy names them by local paths.
+import { plainGlb } from './plain-glb.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
@@ -54,6 +55,8 @@ export async function fetchAssets(gameDir, { log = console.log, concurrency = 8,
       const name = queue.shift()
       const file = path.join(root, name)
       try {
+        // (one fetched before models were unpacked here)
+        if (name.endsWith('.glb') && fs.existsSync(file)) { const o = await plainGlb(fs.readFileSync(file)); if (o) fs.writeFileSync(file, o) }
         if (!fs.existsSync(file)) {
           const bytes = await get(STORE + encodeURI(name))
           if (name.endsWith('.pbr.json')) {
@@ -67,7 +70,7 @@ export async function fetchAssets(gameDir, { log = console.log, concurrency = 8,
               j.maps[k] = local
             }
             fs.writeFileSync(file, JSON.stringify(j, null, 1))
-          } else fs.writeFileSync(file, bytes)
+          } else fs.writeFileSync(file, (name.endsWith('.glb') && await plainGlb(bytes)) || bytes)
           got++
         }
       } catch (e) { failed.push([name, e.message]) }

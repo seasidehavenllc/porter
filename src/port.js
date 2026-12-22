@@ -1,6 +1,7 @@
 // porter port <game>: one command from a Spawn game folder to a project that ships on the web,
 // Steam (Electron), Android and iOS (Capacitor). It analyzes the game, downloads its store files,
 // builds the web version and writes the app shells around it.
+import { ready, short, long } from './ready.js'
 import { MARK } from './github.js'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -23,7 +24,10 @@ export async function port(gameDir, opts = {}) {
 
   log(`1/4 reading ${name}`)
   const report = analyzeGame(game)
-  fs.writeFileSync(path.join(out, 'PORT-REPORT.md'), '# What the porter found\n\n```\n' + printReport(report) + '\n```\n')
+  const able = ready(game)
+  for (const l of short(able)) log('    ' + l)
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, short(able).map((l) => '- ' + l).join('\n') + '\n')
+  fs.writeFileSync(path.join(out, 'PORT-REPORT.md'), long(able) + '\n\n# What the porter found\n\n```\n' + printReport(report) + '\n```\n')
 
   log('2/4 store files')
   const a = await fetchAssets(game, { log: () => {} })

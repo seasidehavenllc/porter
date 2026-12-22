@@ -372,7 +372,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const camBuf = device.createBuffer({ size: CAMERA_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   let thingBuf = device.createBuffer({ size: 4096, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   let boneBuf = device.createBuffer({ size: 4096, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-  const lampBuf = device.createBuffer({ size: 136 * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const lampBuf = device.createBuffer({ size: 137 * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const repeatSampler = device.createSampler({ addressModeU: 'repeat', addressModeV: 'repeat', magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' })
   const linearSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' }), nearestSampler = device.createSampler({})
   const clampSampler = device.createSampler({ magFilter: 'nearest', minFilter: 'linear' })
@@ -942,7 +942,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       if (lamps.length >= 64) break
     }
     device.queue.writeBuffer(lampBuf, 0, new Float32Array(lamps.flat().concat([0, 0, 0, 0, 0, 0, 0, 0]).slice(0, 520)))
-    device.queue.writeBuffer(lampBuf, 135 * 16, new Float32Array([canvasEl.clientWidth || 1, canvasEl.clientHeight || 1, 0, 0]))
+    device.queue.writeBuffer(lampBuf, 136 * 16, new Float32Array([canvasEl.clientWidth || 1, canvasEl.clientHeight || 1, 0, 0]))
     return { sun, lamps: lamps.length }
   }
 

@@ -56,7 +56,7 @@ ${has('vertex') || vo ? own : own}`
     solid: solidOf(M),
     mesh(m) {
       for (const p of M.parts) {
-        const mat = M.materials[p.slot] || M.materials[0], c = mat.color, cut = mat.alpha === 'MASK' ? mat.cutoff : mat.alpha === 'BLEND' ? 0.1 : -1
+        const mat = M.materials[p.slot] || M.materials[0], c = mat.color, cut = mat.alpha === 'MASK' ? mat.cutoff : mat.alpha === 'BLEND' ? 0.4 : -1
         for (let i = 0; i + 2 < p.index.length; i += 3) for (let q = 0; q < 3; q++) {
           const v = p.index[i + q], w = p.colorWide, C = p.color
           m.vertex(p.at[v * 3], p.at[v * 3 + 1], p.at[v * 3 + 2], p.normal[v * 3], p.normal[v * 3 + 1], p.normal[v * 3 + 2],

@@ -89,7 +89,9 @@ const run = (root) => new Promise((ok) => {
 })
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const me = await spawnAccount(), games = gameList(me).filter((w) => w.portable), tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'survey-'))
-  const jobs = games.map((w, i) => ({ w, g: 'g' + (i + 1), dir: path.join(tmp, 'g' + (i + 1)) })), lines = []
+  // SHARD "2/6": the second of six machines, each with its share of the games
+  const [part, of] = (process.env.SHARD || '1/1').split('/').map(Number)
+  const jobs = games.map((w, i) => ({ w, g: 'g' + (i + 1), dir: path.join(tmp, 'g' + (i + 1)) })).filter((_, i) => i % of === part - 1), lines = []
   await Promise.all([0, 1, 2, 3].map(async () => { for (let j; (j = jobs.shift());) {
     try { cloneGame(me, j.w.address, j.dir) } catch { lines.push([j.g, 'could not be fetched']); continue }
     const own = look(j.dir, j.g), r = await run(j.dir)

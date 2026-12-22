@@ -93,10 +93,10 @@ export function makeModel(path, buffer) {
       parts.push({ at, normal: nn, uv, color: C, colorWide: cw, bones, weights, index, slot: p.material ?? 0 })
     }
   }
-  // one tall, standing on nought, its middle over it; a file faces +z, a thing -z
+  // one tall, standing on nought, its middle over it; the store's files face -z already, as a thing does
   const tall = hi[1] - lo[1] > 1e-6 ? hi[1] - lo[1] : 1, k = 1 / tall, cx = (lo[0] + hi[0]) / 2, cz = (lo[2] + hi[2]) / 2
-  const lay = (x, y, z) => [-(x - cx) * k, (y - lo[1]) * k, -(z - cz) * k]
-  for (const p of parts) for (let c = 0; c < p.at.length; c += 3) { const w = lay(p.at[c], p.at[c + 1], p.at[c + 2]); p.at.set(w, c); p.normal[c] *= -1; p.normal[c + 2] *= -1 }
+  const lay = (x, y, z) => [(x - cx) * k, (y - lo[1]) * k, (z - cz) * k]
+  for (const p of parts) for (let c = 0; c < p.at.length; c += 3) { const w = lay(p.at[c], p.at[c + 1], p.at[c + 2]); p.at.set(w, c) }
   const materials = (j.materials?.length ? j.materials : [{}]).map((m) => {
     const b = m.pbrMetallicRoughness || {}, img = (t) => { if (!t) return -1; const x = j.textures?.[t.index]; return x?.source ?? x?.extensions?.EXT_texture_webp?.source ?? -1 }, s = m.extensions?.KHR_materials_emissive_strength?.emissiveStrength ?? 1
     return { color: b.baseColorFactor || [1, 1, 1, 1], metal: b.metallicFactor ?? 1, rough: b.roughnessFactor ?? 1, emissive: (m.emissiveFactor || [0, 0, 0]).map((x) => x * s), image: img(b.baseColorTexture), glow: img(m.emissiveTexture), finish: img(b.metallicRoughnessTexture), alpha: m.alphaMode || 'OPAQUE', cutoff: m.alphaCutoff ?? 0.5 }
@@ -110,8 +110,7 @@ export function makeModel(path, buffer) {
     joints.forEach((n, i) => { const w = on(placed(n), 0, 0, 0), p = over(n); def[names[i]] = { ...(p >= 0 ? { parent: names[p] } : {}), at: lay(...w) } })
     const R = rig('model:' + path, def, legsOf(names, joints.map((n) => over(n))))
     R.model = path; R.upright = true
-    // (a file's turns are in its own frame, which stands half round from a thing's)
-    const half = [0, 1, 0, 0], qm = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]], conj = (q) => [-q[0], -q[1], -q[2], q[3]]
+    const qm = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]], conj = (q) => [-q[0], -q[1], -q[2], q[3]]
     const rest = joints.map((n) => turnOf(placed(n))), stem = joints.map((n) => (up[n] >= 0 ? placed(up[n]) : I)), stemTurn = stem.map(turnOf)
     M.bones = R.bones
     for (const a of j.animations || []) {
@@ -130,8 +129,8 @@ export function makeModel(path, buffer) {
         for (const tr of tracks) {
           const v = at(tr, x)
           // from rest, as the body stands: what its parent's frame, its own turn now and its rest come to
-          if (tr.turn) p.swing(tr.bone, qm(qm(half, qm(qm(stemTurn[tr.b], v), conj(rest[tr.b]))), conj(half)))
-          else { const m = stem[tr.b], d = [v[0] - tr.first[0], v[1] - tr.first[1], v[2] - tr.first[2]]; p.move(tr.bone, -(m[0] * d[0] + m[1] * d[1] + m[2] * d[2]) * k, (m[4] * d[0] + m[5] * d[1] + m[6] * d[2]) * k, -(m[8] * d[0] + m[9] * d[1] + m[10] * d[2]) * k) }
+          if (tr.turn) p.swing(tr.bone, qm(qm(stemTurn[tr.b], v), conj(rest[tr.b])))
+          else { const m = stem[tr.b], d = [v[0] - tr.first[0], v[1] - tr.first[1], v[2] - tr.first[2]]; p.move(tr.bone, (m[0] * d[0] + m[1] * d[1] + m[2] * d[2]) * k, (m[4] * d[0] + m[5] * d[1] + m[6] * d[2]) * k, (m[8] * d[0] + m[9] * d[1] + m[10] * d[2]) * k) }
         }
       } })
     }

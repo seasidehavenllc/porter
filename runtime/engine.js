@@ -130,7 +130,7 @@ export function createEngine(platform = {}) {
     for (const [name, load] of library) {
       try {
         const m = await load()
-        for (const [prop, def] of Object.entries(m.properties || {})) if (!T.world.defs.has(prop)) { T.defineProperty(prop, def); if (typeof def.step === 'function' && !engine.mods.has(prop)) (engine.libProps ||= new Map()).set(prop, def) }
+        for (const [prop, def] of Object.entries(m.properties || {})) if (!T.world.defs.has(prop)) { T.defineProperty(prop, def); if ((typeof def.step === 'function' || def.shader) && !engine.mods.has(prop)) (engine.libProps ||= new Map()).set(prop, def) }
         m.begin?.(engine)
         if (typeof m.step === 'function') (engine.libSteps ||= []).push([name, m.step])
       } catch (e) { record(name + ' (library)', e) }
@@ -145,7 +145,7 @@ export function createEngine(platform = {}) {
       if (typeof step === 'function') { engine.toolSteps.push([full, step, folder]); scoped.add(full) }
     }
     engine.propSteps = [...engine.mods].filter(([n, m]) => 'schema' in m && typeof m.step === 'function' && !engine.tools.includes(n) && !scoped.has(n))
-    for (const [n, m] of engine.libProps || []) engine.propSteps.push([n, m])
+    for (const [n, m] of engine.libProps || []) if (m.step) engine.propSteps.push([n, m])
     engine.jobs = createJobs(engine, platform.jobs || {})
   }
 

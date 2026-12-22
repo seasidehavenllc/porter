@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test test/*.test.js",
     "dev": "vite --config web/vite.config.js",
     "build": "vite build --config web/vite.config.js",
     "app": "node app/server.js"
@@ -16,7 +16,9 @@
     "@dimforge/rapier3d-compat": "^0.21.0",
     "acorn": "^8.19.2",
     "acorn-walk": "^8.3.5",
+    "meshoptimizer": "^0.24.0",
     "sql.js": "^1.17.0",
+    "three": "^0.188.0",
     "ws": "^8.23.2",
     "yaml": "^2.9.1"
   },

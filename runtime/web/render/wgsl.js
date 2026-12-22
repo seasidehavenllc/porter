@@ -85,7 +85,7 @@ struct Thing { slot: u32 }
 ${CAMERA_STRUCT}
 @group(0) @binding(0) var<uniform> camera: Camera_;
 @group(0) @binding(1) var<storage, read> things_: array<f32>;
-@group(0) @binding(2) var<uniform> lamps_: array<vec4f, 136>;
+@group(0) @binding(2) var<uniform> lamps_: array<vec4f, 137>;
 @group(0) @binding(3) var repeatSampler: sampler;
 @group(0) @binding(4) var clampSampler: sampler;
 @group(0) @binding(9) var linearSampler: sampler;
@@ -366,7 +366,7 @@ export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn 
   var v: VertexInput; ${vbody} v.vertexIndex = ${corners || 'vi'}; ${layout.map((a, i) => `v.${a.name} = a${i};`).join(' ')}
   let k = Thing(inst.x);
   ${callV}
-  var o: IO_; o.pos_ = ${screen ? 'vec4f(c.at.x / lamps_[135].x * 2. - 1., 1. - c.at.y / lamps_[135].y * 2., .5, 1.)' : 'camera.matrix * vec4f(c.at, 1.)'}; ${toIO.join(' ')} o.thing_ = inst.x; o.inst_ = inst.y;
+  var o: IO_; o.pos_ = ${screen ? 'vec4f(c.at.x / lamps_[136].x * 2. - 1., 1. - c.at.y / lamps_[136].y * 2., .5, 1.)' : 'camera.matrix * vec4f(c.at, 1.)'}; ${toIO.join(' ')} o.thing_ = inst.x; o.inst_ = inst.y;
   return o;
 }`
   const ret = fSig?.ret || ''

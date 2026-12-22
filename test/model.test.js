@@ -17,8 +17,8 @@ test('a stored model: its size, bones and clip', () => {
   time.now = 10; play(t, stored(p).motion('lean'), { fade: 0, start: 9 })
   bonesOfRig(t, M.rig, time.now, out, 0)
   near(out[9], 2) // the upper bone, half way up four meters
-  // a quarter turn about the file's +z is one about the thing's -z
-  near(out[14], -Math.SQRT1_2); near(out[15], Math.SQRT1_2)
+  // a quarter turn about the file's z is one about the thing's
+  near(out[14], Math.SQRT1_2); near(out[15], Math.SQRT1_2)
 })
 test('a hull and a beveled plate with a hole', () => {
   const cube = []; for (const x of [0, 1]) for (const y of [0, 1]) for (const z of [0, 1]) cube.push([x, y, z]); cube.push([0.5, 0.5, 0.5])

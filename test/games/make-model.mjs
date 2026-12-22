@@ -8,7 +8,7 @@ const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk
 const P = [], N = [], U = [], J = [], W = []
 const box = (y0, y1, r, bone, u) => { for (const [a, s] of [[0, 1], [0, -1], [1, 1], [1, -1], [2, 1], [2, -1]]) { const b = (a + 1) % 3, c = (a + 2) % 3, q = [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]; for (const [i, j] of s > 0 ? q : q.map(([i, j]) => [j, i])) { const v = [0, 0, 0]; v[a] = s; v[b] = i; v[c] = j; P.push(v[0] * r, v[1] > 0 ? y1 : y0, v[2] * r); const n = [0, 0, 0]; n[a] = s; N.push(...n); U.push(u, 0.5); J.push(bone, 0, 0, 0); W.push(1, 0, 0, 0) } } }
 box(0, 1, 0.5, 0, 0.25); box(1, 2, 0.3, 1, 0.75)
-// a nose on the front, so which way it faces shows (a file faces +z)
+// a nose on the front, so which way it faces shows (the file faces +z: its back is to a thing's front)
 { const s = P.length; box(1.4, 1.6, 0.1, 1, 0.25); for (let i = s + 2; i < P.length; i += 3) P[i] += 0.35 }
 const S = Math.SQRT1_2, inv = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1]
 const bufs = [Buffer.from(new Float32Array(P).buffer), Buffer.from(new Float32Array(N).buffer), Buffer.from(new Float32Array(U).buffer), Buffer.from(new Uint8Array(J).buffer), Buffer.from(new Float32Array(W).buffer), Buffer.from(new Float32Array(inv).buffer), Buffer.from(new Float32Array([0, 1, 2]).buffer), Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, S, S, 0, 0, 0, 1]).buffer), png]

@@ -90,7 +90,7 @@ function renderProblem(m) {
 }
 let renderer = null
 const libs = (await Promise.all((library || []).map(([n, load]) => load().then((m) => [n, m], () => null)))).filter(Boolean)
-try { renderer = await createRenderer(canvasEl, { mods: engine.mods, libs, data, imported, emits, onError: renderProblem }); engine.settled('gpu') } catch (e) { renderProblem('could not start: ' + e.message) }
+try { renderer = await createRenderer(canvasEl, { mods: new Map([...[...(engine.libProps || [])].filter(([, m]) => m.shader), ...engine.mods]), libs, data, imported, emits, onError: renderProblem }); engine.settled('gpu') } catch (e) { renderProblem('could not start: ' + e.message) }
 
 // Fixed 60 steps a second; boxes and input every frame.
 const DT = 1 / 60
