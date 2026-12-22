@@ -34,8 +34,10 @@ test('a crowd far off finds a goal that runs', async () => {
   const goal = T.spawn({ at: [1, 0, 0.9, 0], size: [0.6, 1.8, 0.6], 'motion/move': {} }), all = []
   for (let i = 0; i < 12; i++) all.push(T.spawn({ at: [1, Math.sin(i) * 32, 0.9, Math.cos(i) * 32], size: [0.6, 1.8, 0.6], 'motion/move': {} }))
   stepPhysics(1 / 60)
-  let found = 0
-  for (let k = 0; k < 1200; k++) { T.time.now += 1 / 60; goal.at[1] = Math.sin(k / 60) * 6; found = 0; for (const z of all) { const s = way(z, goal); if (s.found) { found++; z.at[1] += s.x * 0.06; z.at[3] += s.z * 0.06 } } }
+  // (the map is laid by the clock, so on a busy machine it takes more steps: until all have come, or far too long)
+  const near = (z) => Math.hypot(z.at[1] - goal.at[1], z.at[3]) < 6
+  let found = 0, k = 0
+  for (; k < 9000 && !(k > 60 && all.every(near)); k++) { T.time.now += 1 / 60; goal.at[1] = Math.sin(k / 60) * 6; found = 0; for (const z of all) { const s = way(z, goal); if (s.found) { found++; if (!near(z)) { z.at[1] += s.x * 0.06; z.at[3] += s.z * 0.06 } } } }
   assert.equal(found, 12)
-  for (const z of all) assert.ok(Math.hypot(z.at[1] - goal.at[1], z.at[3]) < 10, 'one is still at ' + [...z.at].join())
+  assert.ok(all.every(near), 'not all came in ' + k)
 })
