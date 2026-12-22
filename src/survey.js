@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url'
 import * as acorn from 'acorn'
 import * as walk from 'acorn-walk'
 import YAML from 'yaml'
+import { fetchAssets, cachePath, storeNames } from './assets.js'
+import { readGlb, makeModel } from '../runtime/models.js'
 import { spawnAccount, gameList, cloneGame } from './spawn.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)), LIB = path.join(HERE, '../runtime/lib')
@@ -57,6 +59,27 @@ export function look(root, g) {
   return own
 }
 
+const HOME = path.join(HERE, '..')
+const child = (args, more, ms) => new Promise((ok) => {
+  const env = { ...process.env, ...more }; for (const k in env) if (/TOKEN|KEY|SECRET/i.test(k)) delete env[k]
+  const p = spawn(process.execPath, args, { cwd: HOME, env }); let out = ''; p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (out += d))
+  const t = setTimeout(() => p.kill('SIGKILL'), ms); p.on('close', (code) => { clearTimeout(t); ok({ code, out }) })
+})
+// what the store's models are made of: kinds and counts, no names
+async function models(dir, g) {
+  if (!storeNames(dir).some((n) => n.endsWith('.glb'))) return
+  await fetchAssets(dir, { log() {}, only: /\.glb$/ }).catch(() => note('models', 'could not be fetched', g))
+  for (const n of storeNames(dir).filter((x) => x.endsWith('.glb'))) {
+    const f = path.join(cachePath(dir), n); if (!fs.existsSync(f)) { note('models', 'one is missing', g); continue }
+    try {
+      const b = fs.readFileSync(f), ab = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), j = readGlb(ab).json || readGlb(ab).j || {}
+      for (const x of j.extensionsUsed || []) note('models', 'uses ' + x, g)
+      for (const x of j.images || []) note('models', 'pictures ' + (x.mimeType || 'by address'), g)
+      note('models', `${(j.skins || []).length ? 'skinned' : 'still'}, ${(j.animations || []).length ? 'with clips' : 'no clips'}`, g)
+      const M = makeModel(n, ab); note('models', M.parts.length ? 'read' : 'read, and empty', g)
+    } catch (e) { note('models', 'not read: ' + String(e.message).slice(0, 80), g) }
+  }
+}
 const run = (root) => new Promise((ok) => {
   const env = { ...process.env }; for (const k in env) if (/TOKEN|KEY|SECRET/i.test(k)) delete env[k]
   const p = spawn(process.execPath, ['--import', './runtime/register.js', 'src/survey-run.js', root, '4'], { cwd: path.join(HERE, '..'), env })
@@ -74,6 +97,26 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     lines.push([j.g, `${own.js} js, ${own.ejected} ejected, ${own.yml} yml; ${r.code === 0 ? 'ran to the end' : 'stopped (' + r.code + ')'}; errors ${errs.length}`])
     for (const e of errs) note('errors', e, j.g)
   } }))
+  // each built, one after another (vite keeps one cache), and opened in a browser three at a time
+  if (process.env.CHROME) {
+    const built = [], going = new Set()
+    for (const g of games.map((_, i) => 'g' + (i + 1))) {
+      const dir = path.join(tmp, g), out = path.join(tmp, g + '-out')
+      if (!fs.existsSync(dir)) continue
+      await models(dir, g).catch(() => {})
+      const r = await child(['node_modules/vite/bin/vite.js', 'build', '--config', 'web/vite.config.js'], { GAME: dir, OUT: out }, 90000)
+      if (r.code !== 0) { built.push([g, 'did not build']); continue }
+      while (going.size >= 3) await Promise.race(going)
+      const one = child(['src/survey-see.js', dir, out], {}, 100000).then((s) => {
+        built.push([g, /^SEEN (.*)$/m.exec(s.out)?.[1] || 'no answer'])
+        for (const l of s.out.split('\n')) if (l.startsWith('SAID ')) note('screen', l.slice(5), g)
+        fs.rmSync(out, { recursive: true, force: true }); going.delete(one)
+      })
+      going.add(one)
+    }
+    await Promise.all(going)
+    console.log('== seen'); for (const l of built.sort((a, b) => a[0].slice(1) - b[0].slice(1))) console.log(l.join(': '))
+  }
   console.log('== games'); for (const l of lines.sort((a, b) => a[0].slice(1) - b[0].slice(1))) console.log(l.join(': '))
   for (const [k, m] of uses) {
     console.log('== ' + k)

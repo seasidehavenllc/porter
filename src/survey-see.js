@@ -1,0 +1,33 @@
+// One built game opened in a browser for the survey: what its shaders and page said, the game's own names masked.
+//   node src/survey-see.js <game> <built folder>
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT || 'playwright-core')
+const [, , game, dir] = process.argv
+const props = new Set(), visit = (d, at) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.name.startsWith('.')) continue; if (e.isDirectory()) visit(path.join(d, e.name), at + e.name + '_'); else if (e.name.endsWith('.js')) props.add(at + e.name.slice(0, -3)) } }
+visit(game, '')
+const WORDS = new Set('fn let var const return struct if else for loop switch true false discard unresolved call target value identifier type function cannot be no matching to operator argument expected got found in for and or not the a an of shader overlay mesh compile error invalid too many few arguments constructor missing attribute duplicate redeclaration declaration declared recursive cyclic dependency fallback post sky land ground textures surfaces undefined null is reading properties read struct member swizzle must have assign vertex fragment keep load Load failed could start stopped by as with from entry point resource binding buffers limit exceeds maximum per stage storage buffer texture sampler bind group layout pipeline validation while calling Device create Render Pipeline Async'.split(' '))
+const ENGINE = new Set(fs.readFileSync(new URL('../runtime/web/render/wgsl.js', import.meta.url), 'utf8').match(/[A-Za-z_]\w*/g))
+const hide = (n) => (WORDS.has(n) || ENGINE.has(n) || /^(vec|mat|f32|i32|u32|array|ptr|avatar|motion|bone|light|shadow|surface|camera|fog|texture|land|sky|portal|water|sdf|abstract)/i.test(n) ? n : '_')
+const own = (n) => [...props].some((p) => n === p || n.startsWith(p + '_'))
+// a name nothing gives is told by its hash: a library's can be found by it, a game's own stays unread
+const tag = (n) => (hide(n) !== '_' ? n : '#' + createHash('sha1').update(n).digest('hex').slice(0, 8))
+const mask = (t) => String(t).slice(0, 420).replace(/(?:unresolved [\w ]+|undeclared identifier) '(\w+)'/g, (m, n) => m.replace(/'\w+'/, own(n) ? "'(a field)'" : `'\u0001${n}\u0001'`)).replace(/\u0001\w+\u0001|[A-Za-z_]\w*/g, (n) => (n[0] === '\u0001' ? tag(n.slice(1, -1)) : hide(n)))
+const T = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.png': 'image/png', '.css': 'text/css' }
+const srv = http.createServer((q, r) => { const f = path.join(dir, path.normalize(decodeURIComponent(q.url.split('?')[0])).replace(/\/$/, '/index.html')); fs.readFile(f, (e, d) => { r.writeHead(e ? 404 : 200, { 'content-type': T[path.extname(f)] || 'application/octet-stream' }); r.end(e ? '' : d) }) })
+await new Promise((ok) => srv.listen(0, ok))
+const b = await chromium.launch({ ...(process.env.CHROME ? { channel: 'chrome' } : {}), args: ['--no-sandbox', '--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader'] })
+const p = await b.newPage({ viewport: { width: 320, height: 180 } }), said = new Set()
+p.on('pageerror', (e) => said.add('page: ' + mask(e.message)))
+p.on('console', (m) => { const t = m.text(); if (/^porter: |validation|WebGPU|GPUValidation/i.test(t) && !/parsing WGSL|experimental/.test(t)) said.add(mask(t)) })
+await p.goto(`http://localhost:${srv.address().port}/?fresh`, { waitUntil: 'load' }).catch((e) => said.add('load: ' + e.message.split('\n')[0].slice(0, 80)))
+let s = null
+for (let i = 0; i < 30 && !(s?.draws !== undefined); i++) { await p.waitForTimeout(1500); s = await Promise.race([p.evaluate('(()=>{const r=globalThis.__porter?.renderer;return r?{...r.stats,problems:r.problems}:null})()').catch(() => null), new Promise((ok) => setTimeout(() => ok(s), 8000))]) }
+for (const [f, m] of s?.problems || []) said.add((/^(sky|post|textures|surfaces|land|lib|avatar|geometry)/.test(f) ? f.split('/')[0] : 'a part') + ': ' + mask(m))
+for (const n of s?.stubbed || []) if (!own(n)) said.add('nothing gives ' + tag(n))
+console.log('SEEN ' + (s ? `${s.draws ?? 'no'} draws, ${s.parts ?? 0} parts, ${s.fallbacks ?? 0} fallen back` : 'no picture'))
+for (const l of [...said].slice(0, 40)) console.log('SAID ' + l.replace(/\s+/g, ' ').slice(0, 260))
+process.exit(0)

@@ -6,7 +6,7 @@ permissions: { contents: read }
 jobs:
   games:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -15,4 +15,4 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Read my games on Spawn
         env: { SPAWN_TOKEN: "${{ secrets.SPAWN_TOKEN }}" }
-        run: node src/survey.js
+        run: npm i --no-save --no-audit --no-fund playwright-core@1.56 >/dev/null && CHROME=1 node src/survey.js

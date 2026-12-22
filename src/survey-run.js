@@ -21,13 +21,16 @@ function origins(file, line) {
   }
   return o.map((t) => ' <= ' + t.slice(0, 130)).join('')
 }
+// the kinds of the fields a line reads, as the game's own schemas say them, and who called the line
+const kinds = (text) => { const o = new Set(), defs = globalThis.__porter?.world?.defs; for (const m of text.matchAll(/\.([a-z]\w*)/g)) for (const [, d] of defs || []) { const k = d.schema && typeof d.schema === 'object' ? d.schema[m[1]] : undefined; if (k !== undefined) o.add('.' + m[1] + ': ' + (typeof k === 'string' ? k : 'a choice')) } return o.size ? ' {' + [...o].slice(0, 6).join(', ') + '}' : '' }
+const callers = (mine, g) => mine.filter((m) => m[1].startsWith(root + '/') && m !== g).slice(0, 2).map((m) => ' ^^ ' + masked(m[1], +m[2])).join('')
 const out = new Set()
 const tell = (where, e) => {
   const frames = String(e?.stack || '').split('\n').slice(1), mine = frames.map((l) => /(?:file:\/\/)?(\/[^\s):]+\.m?js)(?:\?[^:]*)?:(\d+)/.exec(l)).filter(Boolean)
   const g = mine.find((m) => m[1].startsWith(root + '/')), first = mine[0]
   const engine = first && !first[1].startsWith(root) ? ' in ' + path.basename(first[1]) + ':' + first[2] : ''
   const msg = String(e?.message || e).replace(/'[^']*'/g, (m) => (/reading|export named/.test(String(e?.message)) ? m : "''")).replace(/^[\w$.()[\]]+(?= is not)/, (m) => '…' + (/\.[\w$]+$/.exec(m)?.[0] || (/^(on|post|import|self|Audio|Offscreen|URL|Worker|fetch|document|window|local|world)/.test(m) ? m : ''))).slice(0, 140)
-  out.add(`${msg}${engine}${g ? ' :: ' + masked(g[1], +g[2]) + origins(g[1], +g[2]) : ' :: ' + (/library|physics|save|net/.test(where) ? where : 'no line')}`)
+  out.add(`${msg}${engine}${g ? ' :: ' + masked(g[1], +g[2]) + origins(g[1], +g[2]) + kinds(masked(g[1], +g[2]) + origins(g[1], +g[2])) + callers(mine, g) : ' :: ' + (/library|physics|save|net/.test(where) ? where : 'no line')}`)
 }
 const { engine } = await boot(root, { seconds: +process.argv[3] || 4, quiet: true, onError: tell })
 for (const l of out) console.log('ERR ' + l)

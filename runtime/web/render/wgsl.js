@@ -302,7 +302,7 @@ export function closure(seedText, pool) {
 // ---- one file's module ---------------------------------------------------------------------------
 // layout: [{ name, format }] the vertex attributes after `at`; info: { vertexCount, hasThirdParam }
 // placed: each instance has a place of its own, three vec4s at locations 12 to 14, read as place0_, place1_, place2_
-export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn = '', placed = false, screen = false }) {
+export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn = '', placed = false, screen = false, corners = '' }) {
   const own = new Map()
   for (const it of topLevel(shaderText + '\n' + extraOwn)) if (OWN.has(it.name) && !own.has(it.name)) own.set(it.name, it)
   // (on the glass itself: its overlay is its pixel, and places are pixels from the top left)
@@ -363,7 +363,7 @@ export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn 
   const vs = `
 @vertex fn vs_(@builtin(vertex_index) vi: u32, @location(0) at_: vec3f, ${attrs.map((a) => a + ', ').join('')}${placed ? '@location(12) pl0: vec4f, @location(13) pl1: vec4f, @location(14) pl2: vec4f, ' : ''}@location(15) inst: vec2u) -> IO_ {
   ${placed ? 'place0_ = pl0; place1_ = pl1; place2_ = pl2;' : ''}
-  var v: VertexInput; ${vbody} v.vertexIndex = vi; ${layout.map((a, i) => `v.${a.name} = a${i};`).join(' ')}
+  var v: VertexInput; ${vbody} v.vertexIndex = ${corners || 'vi'}; ${layout.map((a, i) => `v.${a.name} = a${i};`).join(' ')}
   let k = Thing(inst.x);
   ${callV}
   var o: IO_; o.pos_ = ${screen ? 'vec4f(c.at.x / lamps_[135].x * 2. - 1., 1. - c.at.y / lamps_[135].y * 2., .5, 1.)' : 'camera.matrix * vec4f(c.at, 1.)'}; ${toIO.join(' ')} o.thing_ = inst.x; o.inst_ = inst.y;

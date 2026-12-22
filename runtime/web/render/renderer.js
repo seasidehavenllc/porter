@@ -186,6 +186,18 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   mods = new Map(mods)
   for (const [n, m] of mods) if (typeof m.mesh !== 'function' && modelPath(m.model) && 'schema' in m) mods.set(n, await modelPart(m, n))
   for (const M of loadedModels()) await modelPictures(M)
+  // name_mesh, name_shader: more parts of the same file's things, each with its own mesh, shader and the rest
+  for (const [n, m] of [...mods]) {
+    const more = new Set(Object.keys(m).map((k) => /^(\w+)_(?:mesh|shader|vertexCount)$/.exec(k)?.[1]).filter(Boolean))
+    for (const x of more) {
+      const own = { of: n }
+      for (const k of ['schema', 'attributes', 'pipeline', 'bounds', 'detailRange', 'pointerEvents', 'local', 'shader']) if (k in m) own[k] = m[k]
+      for (const k of Object.keys(m)) if (k.startsWith(x + '_')) own[k.slice(x.length + 1)] = m[k]
+      if (typeof own.mesh !== 'function' && typeof own.vertexCount !== 'number') continue
+      mods.set(n + '#' + x, own)
+    }
+    if (typeof (Array.isArray(m.indexBuffer) ? m.indexBuffer[0] : m.indexBuffer) === 'string' && typeof m.shader === 'string') { const b = Array.isArray(m.indexBuffer) ? m.indexBuffer[0] : m.indexBuffer; if (![...mods.values()].some((q) => typeof q.shader === 'string' && new RegExp('var\\s*<[^>]*>\\s*' + b + '\\b').test(q.shader))) mods.set(n, { ...m, shader: `var<storage, read> ${b}: array<u32>;\n` + m.shader }) }
+  }
   const srcOf = (m) => (typeof m.shader === 'string' ? renameReserved(fixLogicMix(fixBitMix(m.shader.replace(/\bmainCamera\b/g, 'camera')))) : '')
   if (emits) mods.set(EMIT, emitPart)
   const all = [...mods]
@@ -389,19 +401,50 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   if (mods.has(EMIT)) { solo.add(EMIT); drawn.push([EMIT, emitPart]) }
   const SPOKEN = /^(land|light|geometry|avatar|fx|water|portal|sky|sound|people)\//
   for (const [n, m] of all) if (n !== EMIT && !('schema' in m) && !imported.includes(n) && !SPOKEN.test(n) && typeof m.shader === 'string' && (typeof m.mesh === 'function' || typeof m.vertexCount === 'number') && !ownGlass(n, m) && !m.passes) {
-    if (m.chunkSize || m.mesh?.length > 2) { console.warn('porter: ' + n + ': a mesh of chunks is not drawn yet'); continue }
     solo.add(n); drawn.push([n, m])
+  }
+  // a mesh made cube by cube round the camera: mesh(m, lod, chunk)
+  const chunked = new Set(drawn.filter(([n, m]) => n !== EMIT && typeof m.mesh === 'function' && (m.chunkSize > 0 || (solo.has(n) && m.mesh.length > 2))).map(([n]) => n)), cubes = new Map()
+  let cubesMade = 0
+  function cubesOf(name, mod, part, space, eye, sides, fw) {
+    const D = mod.chunkSize > 0 ? mod.chunkSize : 32, far = Math.max(1, Math.min(6, Math.ceil((160 * (mod.lodBias || 1)) / D))), c = eye.map((v) => Math.floor(v / D)), out = []
+    for (let ring = 0; ring <= far; ring++) for (let i = -ring; i <= ring; i++) for (let k = -ring; k <= ring; k++) for (let j = -Math.min(ring, 2); j <= Math.min(ring, 2); j++) {
+      if (Math.max(Math.abs(i), Math.abs(k), Math.abs(j)) !== ring) continue
+      const x = (c[0] + i) * D, y = (c[1] + j) * D, z = (c[2] + k) * D, key = name + '|' + space + '|' + x + '|' + y + '|' + z
+      let m = cubes.get(key)
+      if (m === undefined) {
+        if (cubesMade >= 4) continue
+        cubesMade++; m = null
+        try {
+          const built = buildMesh(mod.mesh, { space, x, y, z, size: D }, Math.max(0, ring - 2))
+          if (built) {
+            const arr = pack(built, part), step = part.isStd ? STRIDE : part.pk.stride / 4, f = arr instanceof Float32Array ? arr : new Float32Array(arr.buffer, arr.byteOffset, arr.byteLength >> 2)
+            for (let q = 0; q < f.length; q += step) { f[q] += x; f[q + 1] += y; f[q + 2] += z }
+            m = upload(arr); m.count = part.isStd ? arr.length / STRIDE : arr.byteLength / part.pk.stride
+          }
+        } catch (e) { report(name, 'mesh: ' + e.message) }
+        cubes.set(key, m)
+      }
+      if (!m) continue
+      const d = [x + D / 2 - eye[0], y + D / 2 - eye[1], z + D / 2 - eye[2]]
+      if (d[0] * fw[0] + d[1] * fw[1] + d[2] * fw[2] < -D || sides.some(([a, b, e]) => d[0] * a + d[1] * b + d[2] * e > D)) continue
+      out.push(m)
+    }
+    if (cubes.size > 4000) for (const [k, m] of cubes) { const p = k.split('|'); if (Math.hypot(p[2] - eye[0], p[4] - eye[2]) > D * (far + 3)) { m?.buf?.destroy?.(); m?.index?.destroy?.(); cubes.delete(k) } }
+    return out
   }
   const artSees = typeof gameArt?.shader === 'string' && /\bcamera\s*\.\s*thing\b/.test(gameArt.shader)
   const parts = new Map() // file -> part
   const stubbed = new Set() // names no file or library defines, given a zero
   const swapped = new Set() // the porter's own functions the game's library stands in for
   const materialText = fixText(material())
+  // indexBuffer: a buffer of the game's says which corner each corner is
+  const cornersOf = (mod, count) => { const b = mod.indexBuffer, n = Array.isArray(b) ? b[0] : b; return typeof n === 'string' && count && pool.has(n) ? `u32(${n}[${Number(Array.isArray(b) ? b[1] : 0) || 0}u + inst.y * ${count}u + vi])` : '' }
   async function makePipeline(name, mod, shaderText, fallback, tries) {
     const isStd = !mod.attributes || mod.attributes === LIB_ATTRS || JSON.stringify(mod.attributes) === JSON.stringify(LIB_ATTRS)
     const vertexCount = typeof mod.vertexCount === 'number' && typeof mod.mesh !== 'function' ? mod.vertexCount : 0
     const layout = vertexCount ? [] : isStd ? STD_LAYOUT : Object.entries(mod.attributes).map(([n, f]) => ({ name: unreserved(n), format: f }))
-    const composed = composeModule({ shaderText, pool, layout, vertexCount, placed: !!mod.placed, screen: !!mod.screen }), vars = composed.vars
+    const composed = composeModule({ shaderText, pool, layout, vertexCount, placed: !!mod.placed, screen: !!mod.screen, corners: cornersOf(mod, vertexCount) }), vars = composed.vars
     // a slope (dpdx) asked for under an 'if' is allowed, as the game's own compiler allowed it
     const code = 'diagnostic(off, derivative_uniformity);\n' + composed.code
     const module = device.createShaderModule({ code })
@@ -707,7 +750,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
 
   // Drawn things are solid by their own shape: physics asks for a thing's triangles (unit box) by
   // the same key its mesh is kept by.
-  setSolids(drawn.filter(([n, m]) => n !== 'avatar' && !solo.has(n) && typeof m.mesh === 'function' && m.local !== true && world.defs.get(n)?.local !== true && m.pointerEvents !== 'none').map(([n, m]) => {
+  setSolids(drawn.filter(([n, m]) => n !== 'avatar' && !solo.has(n) && !m.of && !chunked.has(n) && typeof m.mesh === 'function' && m.local !== true && world.defs.get(n)?.local !== true && m.pointerEvents !== 'none').map(([n, m]) => {
     const takes = m.mesh.length >= 3
     return [n, (t) => {
       if (!takes) return n
@@ -1059,10 +1102,11 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
         if (n) { gpuWrite(emitRows, 0, n.rows * 20); const first = inst.n / 2; for (let i = 0; i < n.puffs; i++) pushInst(0xffffffff, i); blended.push([part, { count: 6, buf: null }, first, n.puffs]) }
         continue
       }
+      if (chunked.has(name)) { cubesMade = 0; for (const m of cubesOf(name, mod, part, space, at, flat ? [] : sides, fw)) { const first = inst.n / 2; pushInst(0xffffffff, 0); (part.blend ? blended : opaque).push([part, m, first, 1]) } continue }
       if (solo.has(name)) { const m = part.vertexCount ? { count: part.vertexCount, buf: null } : meshFor(name, mod, {}, part, 0); if (m) { const first = inst.n / 2, n = part.instances ? 1 : instancesOf(mod, {}) || 1; for (let i = 0; i < n; i++) pushInst(0xffffffff, i); (part.blend ? blended : opaque).push([part, m, first, inst.n / 2 - first]) } continue }
       const groups = new Map()
-      for (const t of having(name)) {
-        if (mod.schema === 'bool' && !t[name]) continue
+      for (const t of having(mod.of || name)) {
+        if (mod.schema === 'bool' && !t[mod.of || name]) continue
         const a = t.at
         if (a && (typeof a[0] === 'object' ? spaceOf(t) : a[0]) !== space) continue
         const n = instancesOf(mod, t)
@@ -1113,8 +1157,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       const mod = mods.get(name)
       if (solo.has(name)) { const m = part.vertexCount ? { count: part.vertexCount, buf: null } : meshFor(name, mod, {}, part, 0); if (m) { const first = inst.n / 2, n = instancesOf(mod, {}); for (let i = 0; i < n; i++) pushInst(0xffffffff, i); onGlass.push([0, part, m, first, n]) } continue }
       if (!('schema' in mod)) continue
-      for (const t of having(name)) {
-        if ((mod.schema === 'bool' && !t[name]) || (t.at && t.at[0] !== 0)) continue
+      for (const t of having(mod.of || name)) {
+        if ((mod.schema === 'bool' && !t[mod.of || name]) || (t.at && t.at[0] !== 0)) continue
         const m = part.vertexCount ? { count: part.vertexCount, buf: null } : meshFor(name, mod, t, part, 0), n = instancesOf(mod, t)
         if (!m || !n) continue
         const s = slotOf.get(t.__raw || t), first = inst.n / 2

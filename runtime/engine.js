@@ -48,7 +48,7 @@ export function createEngine(platform = {}) {
   const nothing = { writeBuffer() {}, writeTexture() {}, readBuffer: async (a) => a, readTexture: async (a) => a, mesh: async () => null, readMesh: async () => [], features: new Set(), limits: {} }
   for (const k in nothing) if (gpu[k] === undefined) gpu[k] = nothing[k]
   const page = platform.page || {}
-  const plainPage = { moment() {}, open() {}, cross() {}, back() {}, query: {}, from: {}, seen: {}, invited: null, ended: false, online: true, lowMemory: false }
+  const plainPage = { moment() {}, open() {}, cross() {}, back() {}, query: {}, from: null, seen: null, invited: null, ended: false, online: true, lowMemory: false }
   for (const k in plainPage) if (page[k] === undefined) page[k] = plainPage[k]
   const files = platform.files || {}
   const noFiles = { bytes: async () => null, open: async () => null, upload: async () => null, list: async () => [], source: () => [], save: async () => { throw Object.assign(new Error('a ported game saves no files of its own'), { refused: 'blocked' }) } }

@@ -42,11 +42,11 @@ async function get(url, tries = 3) {
   }
 }
 
-export async function fetchAssets(gameDir, { log = console.log, concurrency = 8 } = {}) {
+export async function fetchAssets(gameDir, { log = console.log, concurrency = 8, only = null } = {}) {
   const root = cachePath(gameDir)
   const out = path.join(root, 'cdn')
   fs.mkdirSync(path.join(out, 'maps'), { recursive: true })
-  const names = storeNames(gameDir)
+  const names = storeNames(gameDir).filter((n) => !only || only.test(n))
   let done = 0, got = 0, failed = []
   const queue = [...names]
   const work = async () => {
