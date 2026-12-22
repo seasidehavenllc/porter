@@ -479,8 +479,16 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const stubTakes = new Map(), asked = new Set()
   // (the values a line asks about with && or ||)
   const noteAsked = (e, code) => { for (const m of (code.split('\n')[e.lineNum - 1] || '').matchAll(/(?:(?:&&|\|\||[(!])\s*)([A-Za-z_]\w*)\s*(?=&&|\|\||\))|(?:&&|\|\|)\s*([A-Za-z_]\w*)\s*[;)]/g)) asked.add(m[1] || m[2]); return true }
-  function stubFits(said) {
+  const stubGives = new Map()
+  const layStub = (n) => { const takes = stubTakes.get(n) || ['Thing'], gives = stubGives.get(n) || 'f32', same = takes.indexOf(gives); for (const it of topLevel(`fn ${n}(${takes.map((t, i) => `a${i}: ${t}`).join(', ')}) -> ${gives} { return ${same >= 0 && gives !== 'f32' ? 'a' + same : gives + '()'}; }`)) pool.set(it.name, it) }
+  function stubFits(said, e, code) {
     const n = /in call to '(\w+)'/.exec(said)?.[1]
+    // a function no file gives, its answer wanted as a colour: the colour it was handed comes back as it was
+    const want = /expected '(vec[234]<f32>)', got 'f32'/.exec(said)
+    if (want && !(n && stubbed.has(n)) && e) {
+      const at = /^\s*(\w+)\s*\(/.exec((code.split('\n')[e.lineNum - 1] || '').slice(Math.max(0, e.linePos - 1)))?.[1]
+      if (at && stubbed.has(at) && pool.get(at)?.kind === 'fn' && stubGives.get(at) !== want[1]) { stubGives.set(at, want[1]); layStub(at); return true }
+    }
     if (n && stubbed.has(n) && pool.get(n)?.kind === 'fn') {
       const T = { f32: 'f32', i32: 'i32', u32: 'u32', bool: 'bool' }, takes = stubTakes.get(n) || ['Thing']
       const wrong = /type mismatch for argument (\d+) in call to '\w+', expected '[^']+', got '([^']+)'/.exec(said), more = /too many arguments in call to '\w+', expected \d+, got (\d+)/.exec(said)
@@ -488,8 +496,15 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       else if (more) while (takes.length < +more[1]) takes.push('f32')
       else return false
       stubTakes.set(n, takes)
-      for (const it of topLevel(`fn ${n}(${takes.map((t, i) => `a${i}: ${t}`).join(', ')}) -> f32 { return 0.; }`)) pool.set(it.name, it)
+      layStub(n)
       return true
+    }
+    // the same inside one of the language's own: mix(nobodys(colour), colour, t)
+    const mixed = /no matching call to '\w+\([^']*?(vec[234]<f32>)/.exec(said) || /no matching (?:overload for )?(?:operator|call)[^\n]*?(vec[234]<f32>)/.exec(said)
+    if (mixed && e) {
+      let any = false
+      for (const m of (code.split('\n')[e.lineNum - 1] || '').slice(Math.max(0, e.linePos - 1)).matchAll(/(\w+)\s*\(/g)) if (stubbed.has(m[1]) && pool.get(m[1])?.kind === 'fn' && (stubTakes.get(m[1]) || [])[0] === mixed[1] && !stubGives.has(m[1])) { stubGives.set(m[1], mixed[1]); layStub(m[1]); any = true }
+      if (any) return true
     }
     // a value no file gives, asked whether it is so: it isn't
     if (/operator (&&|\|\||!) ?\(/.test(said) || /operator ?(&&|\|\|)/.test(said)) { let any = false; for (const v of stubbed) { const it = pool.get(v); if (it && it.kind !== 'fn' && / = 0\.;/.test(it.text) && asked.has(v)) { for (const q of topLevel(`const ${v} = false;`)) pool.set(q.name, q); any = true } } return any }
@@ -541,7 +556,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
           else if (!pool.has(miss) && !fromLibrary(miss)) { stubbed.add(miss); addPool(value ? `const ${miss} = ${/^is[A-Z]/.test(miss) ? 'false' : '0.'};` : `fn ${miss}(k: Thing) -> f32 { return 0.; }`) }
           fixedAny = true; continue
         }
-        if (noteAsked(e, code) && stubFits(said)) { fixedAny = true; continue }
+        if (noteAsked(e, code) && stubFits(said, e, code)) { fixedAny = true; continue }
         // (each error tells its place in the line as it was, so one mend a line)
         if (!mended.has(e.lineNum)) { const t = mend(e, said, code, text); if (t !== null) { mended.add(e.lineNum); text = t; fixedAny = true; continue } }
         // a call that does not fit the porter's own function of that name, where the game's ejected library
@@ -696,7 +711,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
           if (/unresolved value/.test(said)) { stubbed.add(miss); addPool(`const ${miss} = ${/^is[A-Z]/.test(miss) ? 'false' : '0.'};`); fixed = true }
           continue
         }
-        if (noteAsked(e, code) && stubFits(said)) { fixed = true; continue }
+        if (noteAsked(e, code) && stubFits(said, e, code)) { fixed = true; continue }
         if (mended.has(e.lineNum)) continue
         const t = mend(e, said, code, text)
         if (t !== null) { mended.add(e.lineNum); text = t; fixed = true }

@@ -33,11 +33,12 @@ for (const [f, m] of s?.problems || []) said.add((/^(sky|post|textures|surfaces|
 for (const n of s?.stubbed || []) if (!own(n)) said.add('nothing gives ' + tag(n))
 // whether there is a picture at all: how many colours it has, and how much of it is one flat colour. Numbers only.
 let look = ''
-if (s) try {
-  await p.waitForTimeout(3000)
+if (s) try { for (let turn = 0; turn < 3 && (!turn || / BLANK/.test(look)); turn++) {
+  await p.waitForTimeout(turn ? 9000 : 3000)
   const shot = (await p.screenshot({ timeout: 45000 })).toString('base64'), q = await b.newPage()
   const [n, most] = await q.evaluate(async (d) => { const i = new Image(); i.src = 'data:image/png;base64,' + d; await i.decode(); const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const g = c.getContext('2d'); g.drawImage(i, 0, 0); const a = g.getImageData(0, 0, c.width, c.height).data, m = new Map(); for (let k = 0; k < a.length; k += 4) { const h = (a[k] >> 4 << 8) | (a[k + 1] >> 4 << 4) | (a[k + 2] >> 4); m.set(h, (m.get(h) || 0) + 1) } return [m.size, Math.max(...m.values()) / (a.length / 4)] }, shot)
-  look = `, ${n} colours, ${Math.round(most * 100)}% one` + (n < 4 || most > 0.985 ? ' BLANK' : '')
+  look = `, ${n} colours, ${Math.round(most * 100)}% one` + (n < 4 || most > 0.985 ? ' BLANK' : '') + (turn ? ` (look ${turn + 1})` : '')
+  await q.close() }
 } catch { look = ', not looked at' }
 console.log('SEEN ' + (s ? `${s.draws ?? 'no'} draws, ${s.parts ?? 0} parts, ${s.fallbacks ?? 0} fallen back` + look : 'no picture' + ((await p.evaluate(() => { const P = globalThis.__porter; return !P ? ', not begun' : P.renderer ? ', still making it' : `, still at ${P.stage}, ${P.making || 0} shaders` }).catch(() => ', busy')))))
 for (const l of [...said].slice(0, 40)) console.log('SAID ' + l.replace(/\s+/g, ' ').slice(0, 600))
