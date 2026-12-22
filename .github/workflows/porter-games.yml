@@ -16,4 +16,4 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Read my games on Spawn
         env: { SHARD: "${{ matrix.n }}/6", SPAWN_TOKEN: "${{ secrets.SPAWN_TOKEN }}" }
-        run: npm i --no-save --no-audit --no-fund playwright-core@1.56 >/dev/null && npx playwright-core@1.56 install --with-deps chromium >/dev/null 2>&1 && SEE=1 node src/survey.js
+        run: npm i --no-save --no-audit --no-fund playwright-core@1.63.0 >/dev/null && npx playwright-core@1.63.0 install --with-deps chromium 2>&1 | tail -3 && SEE=1 node src/survey.js
