@@ -277,7 +277,7 @@ fn glint(way: vec3f, to: vec3f, rough: f32) -> f32 { let tight = 2. / max(rough 
 fn lampsAt(at: vec3f, normal: vec3f, way: vec3f, rough: f32) -> vec3f {
   var sum = vec3f(0.); let tight = 2. / max(rough * rough, .0005);
   for (var i = 0u; i < min(camera.lamps, 64u); i++) {
-    let p = lamps_[i * 2u]; let c = lamps_[i * 2u + 1u]; let d = p.xyz - at; let r = length(d); let l = d / max(r, 1e-3);
+    let p = lamps_[i * 2u]; let c = lamps_[i * 2u + 1u]; let d = p.xyz - at; if (dot(d, d) >= p.w * p.w) { continue; } let r = length(d); let l = d / max(r, 1e-3);
     let fall = clamp(1. - pow(r / max(p.w, .01), 4.), 0., 1.);
     sum += c.rgb * step(0., dot(normal, l)) * pow(max(dot(way, l), 0.), tight) * min(tight * .02 + .1, 4.) * fall * fall / (r * r + 1.);
   }
@@ -287,7 +287,7 @@ fn lamplight(at: vec3f, normal: vec3f) -> vec3f {
   var sum = vec3f(0.);
   for (var i = 0u; i < min(camera.lamps, 64u); i++) {
     let p = lamps_[i * 2u]; let c = lamps_[i * 2u + 1u];
-    let d = p.xyz - at; let r = length(d);
+    let d = p.xyz - at; if (dot(d, d) >= p.w * p.w) { continue; } let r = length(d);
     let fall = clamp(1. - pow(r / max(p.w, .01), 4.), 0., 1.);
     sum += c.rgb * max(dot(normal, d / max(r, 1e-3)), 0.) * fall * fall / (r * r + 1.);
   }

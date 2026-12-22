@@ -2,7 +2,7 @@
 // into the shared input state; and the pointer and canvas globals.
 const PAD = ['PadA', 'PadB', 'PadX', 'PadY', 'PadLB', 'PadRB', 'PadLT', 'PadRT', 'PadBack', 'PadStart', 'PadL3', 'PadR3', 'PadUp', 'PadDown', 'PadLeft', 'PadRight']
 
-import { pressAt } from './boxes.js'
+import { pressUnder } from './boxes.js'
 export function attachInput(state, canvasEl, pointer, canvas, pointers = [pointer]) {
   // pointers: each finger on the glass, wherever it landed (a button's too), with how far it moved
   // since the last frame; games read them to aim by dragging from a held button. The mouse alone else.
@@ -35,7 +35,7 @@ export function attachInput(state, canvasEl, pointer, canvas, pointers = [pointe
   addEventListener('keyup', (e) => release(e.code))
   addEventListener('blur', () => { for (const c of [...state.held]) release(c) })
 
-  const fromBox = (e) => e.target !== canvasEl && pressAt(e.target) !== null
+  const fromBox = (e) => e.target !== canvasEl && pressUnder(e.target, e.clientX, e.clientY) !== null
   addEventListener('pointerdown', (e) => {
     pointer.touch = e.pointerType === 'touch'
     if (fromBox(e)) return
@@ -81,7 +81,7 @@ export function attachInput(state, canvasEl, pointer, canvas, pointers = [pointe
     t.x = cx; t.y = cy
   }
   if (TOUCH) {
-    const onButton = (el) => pressAt(el) !== null
+    const onButton = (c) => pressUnder(c.target, c.clientX, c.clientY) !== null
     // what is on the glass now, from the event's own list: anything else lifted, whatever was lost
     const mend = (e) => {
       const live = new Set([...e.touches].map((t) => t.identifier))
@@ -99,7 +99,7 @@ export function attachInput(state, canvasEl, pointer, canvas, pointers = [pointe
         pointer.x = c.clientX; pointer.y = c.clientY
         fingers.set(id, { id, x: c.clientX, y: c.clientY, dx: 0, dy: 0, down: true, touch: true })
         if (touches.has(id)) drop(id, touches.get(id))
-        if (!onButton(c.target) && c.target?.tagName !== 'INPUT') land(id, c.clientX, c.clientY)
+        if (!onButton(c) && c.target?.tagName !== 'INPUT') land(id, c.clientX, c.clientY)
         hear(c.target)
       }
       listFingers(); pointer.down = touches.size > 0

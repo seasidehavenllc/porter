@@ -202,6 +202,7 @@ function game() {
     enforce: 'pre',
     resolveId(id, importer) {
       if (id === 'virtual:game') return '\0virtual:game'
+      if (id === 'virtual:people') return '\0virtual:people'
       if (id.startsWith('lib/')) return libFile(id.slice(4)) || '\0missing:' + id
       // between the library and a game's ejected copies (spawn eject puts lib/<name> at <name>.js in the game):
       // a library file's neighbour is the game's copy when it has one, and a copy's missing neighbour the library's
@@ -215,6 +216,8 @@ function game() {
     transform(code, id) { const f = id.split('?')[0]; if (/\.m?js$/.test(f) && inside(GAME, f) && !f.includes('/node_modules/')) { const t = puts(code); if (t !== null) return { code: t, map: null } } },
     load(id) {
       if (id.startsWith('\0missing:')) return `export default new Proxy(function(){},{get:()=>()=>{}});console.warn('porter: no library module ${id.slice(9)}')`
+      // the game's own art of its people, for the thread apart (web/people-worker.js)
+      if (id === '\0virtual:people') { const f = ownPeople(GAME); return f ? `export const art = () => import(${JSON.stringify(f)})` : 'export const art = async () => null' }
       if (id !== '\0virtual:game') return
       const { js, yml } = gameFiles(GAME)
       const rel = (f) => path.relative(GAME, f).replace(/\\/g, '/').replace(/\.m?js$/, '')
@@ -235,6 +238,7 @@ function game() {
         `export const emits = ${[...js, ...yml].some((f) => fs.readFileSync(f, 'utf8').includes('fx/emit'))}`,
         // whether a file asks what the pointer is on (a ray each picture, only for games that look)
         `export const pointed = ${js.some((f) => /\bpointers?\b[\s\S]*\.(thing|origin|direction|at|instanceIndex)\b/.test(fs.readFileSync(f, 'utf8')))}`,
+        `export const peopleHere = ${!!ownPeople(GAME)}`,
         `export const models = ${JSON.stringify(storeNames(GAME).filter((n) => n.endsWith('.glb')))}`,
         `export const database = ${usesSql(js) ? `async () => { const [m, w] = await Promise.all([import('sql.js/dist/sql-wasm-browser.js'), import('sql.js/dist/sql-wasm-browser.wasm?url')]); return { initSqlJs: m.default || m, wasm: w.default, schema: ${JSON.stringify(fs.existsSync(path.join(GAME, 'database.sql')) ? fs.readFileSync(path.join(GAME, 'database.sql'), 'utf8') : '')} } }` : 'null'}`,
         `export const modules = [${js.map((f) => `[${JSON.stringify(rel(f))}, () => import(${JSON.stringify(f)})]`).join(',\n')}]`,
@@ -253,11 +257,14 @@ function importedFiles(root, js) {
   return [...out]
 }
 
+// (whether it is one to be made on the thread apart, that thread finds as it loads it)
+const ownPeople = (root) => { const f = path.join(root, 'avatar/art.js'); return fs.existsSync(f) ? f : null }
 const outDir = path.resolve(process.env.OUT || path.join(here, '../dist'))
 export default {
   root: here,
   base: './',
   plugins: [game(), wgslOfGame(), store(), rooms()],
+  worker: { format: 'es', plugins: () => [game(), wgslOfGame()], rolldownOptions: { shimMissingExports: true, output: { keepNames: true } } },
   define: { __PORTER_ROOMS__: JSON.stringify(process.env.PORTER_ROOMS || '') },
   server: { fs: { allow: [GAME, path.resolve(here, '..')] } },
   build: { outDir, emptyOutDir: true,

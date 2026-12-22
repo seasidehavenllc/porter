@@ -11,6 +11,26 @@ export function pressAt(el) {
   return null
 }
 
+// does a box draw anything of its own, for a finger to land on? (its own words, a ground, a picture, an edge)
+function drawn(el) {
+  for (const n of el.childNodes) if (n.nodeType === 3 && n.data.trim()) return true
+  const s = getComputedStyle(el), see = (c) => c && c !== 'transparent' && !/^rgba\(.*, 0\)$/.test(c)
+  if (s.visibility === 'hidden' || +s.opacity === 0) return false
+  return see(s.backgroundColor) || s.backgroundImage !== 'none' || (s.backdropFilter || s.webkitBackdropFilter || 'none') !== 'none' || (parseFloat(s.borderTopWidth) > 0 && see(s.borderTopColor)) || /^(IMG|VIDEO|CANVAS|INPUT)$/.test(el.tagName)
+}
+// the press a finger at a place is for: an empty box over a button (a frame that only lays its own children out) lets it by
+export function pressUnder(el, x, y) {
+  const t = pressAt(el)
+  if (t || !el?.closest?.('[class^="pb"]') || !(x >= 0) || !(y >= 0)) return t
+  for (const e of document.elementsFromPoint(x, y)) {
+    if (!e.closest('[class^="pb"]')) return null
+    const u = pressAt(e)
+    if (u) return u
+    if (drawn(e)) return null
+  }
+  return null
+}
+
 export function createBoxes(root) {
   const els = new Map() // thing -> { el, styleEl, css, text, cls }
   const sheet = document.createElement('style')
@@ -33,7 +53,7 @@ export function createBoxes(root) {
     addEventListener('touchstart', (e) => {
       mend(e)
       for (const c of e.changedTouches) {
-        const t = pressAt(c.target)
+        const t = pressUnder(c.target, c.clientX, c.clientY)
         if (t) { holding.set(c.identifier, t); events.push([t, 'down']); hear(c.target) }
       }
     }, { capture: true, passive: true })
@@ -44,6 +64,10 @@ export function createBoxes(root) {
     addEventListener('touchend', mend, { capture: true, passive: true })
     addEventListener('touchcancel', mend, { capture: true, passive: true })
   }
+  // a mouse's button on an empty box over a button is that button's
+  let through = null
+  addEventListener('pointerdown', (e) => { if ((TOUCH && e.pointerType === 'touch') || pressAt(e.target)) return; const t = pressUnder(e.target, e.clientX, e.clientY); if (t) { through = t; events.push([t, 'down']) } }, true)
+  for (const n of ['pointerup', 'pointercancel']) addEventListener(n, () => { if (through) { events.push([through, 'up']); through = null } }, true)
   document.addEventListener('visibilitychange', () => { if (document.hidden) letGo() })
 
   function make(t) {
