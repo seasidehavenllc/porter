@@ -4,6 +4,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import YAML from 'yaml'
 import { BRINGS } from '../runtime/brings.js'
+import { isThread } from '../runtime/threads.js'
+import * as vite from 'vite'
 import { makeCompiler, loadLocals } from './jswgsl.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -28,7 +30,8 @@ function store() {
     name: 'porter-store',
     configureServer(s) { s.middlewares.use(serve) },
     configurePreviewServer(s) { s.middlewares.use(serve) },
-    closeBundle() {
+    async closeBundle() {
+      for (const f of gameFiles(GAME).threads) await buildThread(f, path.join(outDir, path.relative(GAME, f)))
       // the game's own data files, by their place in it: files.bytes("notes/a.txt"), new Worker("mill.js")
       for (const [f, to] of dataFiles(GAME)) { fs.mkdirSync(path.dirname(path.join(outDir, to)), { recursive: true }); fs.copyFileSync(f, path.join(outDir, to)) }
       const from = path.join(CACHE, 'cdn')
@@ -45,19 +48,19 @@ function rooms() {
 }
 
 function gameFiles(root) {
-  const js = [], yml = []
+  const js = [], yml = [], threads = []
   const visit = (dir) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       if (e.name.startsWith('.') || e.name === 'node_modules' || e.name === 'standalone') continue
       const p = path.join(dir, e.name)
       if (e.isDirectory()) visit(p)
       // a library file the game ejected stands in the library's place: it runs when something imports it, not as a part of the game
-      else if (p.endsWith('.js')) { if (!ejected(p)) js.push(p) }
+      else if (p.endsWith('.js')) { if (!ejected(p)) (isThread(fs.readFileSync(p, 'utf8')) ? threads : js).push(p) }
       else if (/\.ya?ml$/.test(e.name) && !/^world(\.config)?\.ya?ml$/.test(e.name)) yml.push(p) // (a folder's too: its placements, its tools)
     }
   }
   visit(root)
-  return { js, yml }
+  return { js, yml, threads }
 }
 
 const inside = (dir, f) => { const r = path.relative(dir, f); return !!r && !r.startsWith('..') && !path.isAbsolute(r) }
@@ -129,9 +132,22 @@ if (!Object.getOwnPropertyDescriptor(Function.prototype, 'wgsl')) Object.defineP
   }
 }
 
+// A file that runs on a thread of its own, with all it imports in it, at its own place in the build
+async function buildThread(file, out) {
+  const src = fs.readFileSync(file, 'utf8')
+  fs.mkdirSync(path.dirname(out), { recursive: true })
+  for (const m of src.matchAll(/importScripts\s*\(([^)]*)\)/g)) for (const q of m[1].matchAll(/['"`]([^'"`]+)['"`]/g)) { const from = path.resolve(path.dirname(file), q[1]); if (inside(GAME, from) && fs.existsSync(from)) { const to = path.join(path.dirname(out), q[1]); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(from, to) } }
+  if (!/^\s*(import|export)\b/m.test(src)) { fs.copyFileSync(file, out); return } // it stands alone
+  const r = await vite.build({ configFile: false, root: path.dirname(file), logLevel: 'error', publicDir: false,
+    plugins: [{ name: 'porter-thread', enforce: 'pre', resolveId: (id, from) => (from ? resolveGame(id, from) : null) }],
+    build: { write: false, target: 'esnext', rollupOptions: { input: file, output: { format: 'iife', name: 'porterThread', codeSplitting: false } } } }).catch((e) => ({ error: e }))
+  if (r.error) { console.warn('porter: the thread ' + path.relative(GAME, file) + ' could not be built: ' + r.error.message); fs.copyFileSync(file, out); return }
+  fs.writeFileSync(out, (Array.isArray(r) ? r[0] : r).output.find((o) => o.type === 'chunk').code)
+}
+
 function dataFiles(root) {
   const out = []
-  const visit = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.name.startsWith('.') || ['node_modules', 'standalone', 'cdn'].includes(e.name)) continue; const p = path.join(d, e.name); if (e.isDirectory()) visit(p); else if (/\.(txt|bin|csv|svg|ttf|otf|woff2?|wasm)$/.test(e.name) || (/\.md$/.test(e.name) && !/^(AGENTS|CLAUDE|README|design)\.md$/i.test(e.name))) out.push([p, path.relative(root, p)]) } }
+  const visit = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.name.startsWith('.') || ['node_modules', 'standalone', 'cdn'].includes(e.name)) continue; const p = path.join(d, e.name); if (e.isDirectory()) visit(p); else if (/\.(txt|bin|csv|svg|ttf|otf|woff2?|wasm|json|png|jpe?g|webp|gif|mp3|ogg|wav|glb|mp4|webm|rom|dat|gz|zip)$/i.test(e.name) || (/\.md$/.test(e.name) && !/^(AGENTS|CLAUDE|README|design)\.md$/i.test(e.name))) out.push([p, path.relative(root, p)]) } }
   visit(root)
   return out
 }

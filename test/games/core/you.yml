@@ -1,0 +1,4 @@
+you:
+  per: player
+  purse: {coins: 5}
+  at: [0, 1, 2, 3]

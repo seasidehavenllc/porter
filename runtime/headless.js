@@ -10,6 +10,7 @@ import { createEngine } from './engine.js'
 import { createInputState } from './input.js'
 import { createSaver } from './save.js'
 import { openDatabase } from './jobs.js'
+import { isThread } from './threads.js'
 
 const LIB = path.join(path.dirname(new URL(import.meta.url).pathname), 'lib')
 const taken = (f) => /ejected from library\//.test(fs.readFileSync(f, 'utf8').slice(0, 600)) // a library file the game took for its own: it runs when something imports it
@@ -21,7 +22,7 @@ export function gameFiles(root) {
       if (e.name.startsWith('.') || e.name === 'node_modules' || e.name === 'standalone') continue
       const p = path.join(dir, e.name)
       if (e.isDirectory()) visit(p)
-      else if (p.endsWith('.js')) { if (!taken(p)) js.push(p) }
+      else if (p.endsWith('.js')) { if (!taken(p) && !isThread(fs.readFileSync(p, 'utf8'))) js.push(p) }
       else if (/\.ya?ml$/.test(e.name) && !/^world(\.config)?\.ya?ml$/.test(e.name)) yml.push(p)
     }
   }
@@ -29,14 +30,14 @@ export function gameFiles(root) {
   return { js, yml }
 }
 
-export async function boot(root, { seconds = 10, dt = 1 / 60, quiet = false, input = createInputState(), script, onLoaded, store, keepWorld, me, jobs, stand } = {}) {
+export async function boot(root, { seconds = 10, dt = 1 / 60, quiet = false, input = createInputState(), script, onLoaded, store, keepWorld, me, jobs, onError } = {}) {
   root = path.resolve(root)
   // No screen: canvases that draw nothing.
   if (!globalThis.OffscreenCanvas) globalThis.OffscreenCanvas = class { constructor(w, h) { this.width = w; this.height = h } getContext() { return new Proxy({}, { get: (o, k) => (k in o ? o[k] : () => ({ data: new Uint8ClampedArray(4) })), set: (o, k, v) => ((o[k] = v), true) }) } }
   const cfg = path.join(root, 'world.config.yaml')
   const db = path.join(root, 'database.sql')
   const database = async () => { const m = await import('sql.js'); return openDatabase({ initSqlJs: m.default, schema: fs.existsSync(db) ? fs.readFileSync(db, 'utf8') : '' }) }
-  const engine = createEngine({ input, me, config: fs.existsSync(cfg) ? YAML.parse(fs.readFileSync(cfg, 'utf8')) || {} : {}, jobs: { database, ...jobs }, files: { bytes: async (p) => fs.readFileSync(path.join(root, p)), open: async () => null } })
+  const engine = createEngine({ input, me, onError, config: fs.existsSync(cfg) ? YAML.parse(fs.readFileSync(cfg, 'utf8')) || {} : {}, jobs: { database, ...jobs }, files: { bytes: async (p) => fs.readFileSync(path.join(root, p)), open: async () => null } })
   const { js, yml } = gameFiles(root)
   const rel = (f) => path.relative(root, f).replace(/\\/g, '/').replace(/\.js$/, '')
   const worldYml = fs.readFileSync(path.join(root, 'world.yml'), 'utf8')

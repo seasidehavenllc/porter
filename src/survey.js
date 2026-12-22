@@ -59,30 +59,26 @@ export function look(root, g) {
 
 const run = (root) => new Promise((ok) => {
   const env = { ...process.env }; for (const k in env) if (/TOKEN|KEY|SECRET/i.test(k)) delete env[k]
-  const p = spawn(process.execPath, ['--import', './runtime/register.js', 'runtime/headless.js', root, '4'], { cwd: path.join(HERE, '..'), env })
+  const p = spawn(process.execPath, ['--import', './runtime/register.js', 'src/survey-run.js', root, '4'], { cwd: path.join(HERE, '..'), env })
   let out = ''; p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (out += d))
   const t = setTimeout(() => p.kill('SIGKILL'), 60000)
   p.on('close', (code) => { clearTimeout(t); ok({ code, out }) })
 })
-// an error's kind: what was missing, no name of the game's
-const kind = (l) => (/does not provide an export named '([^']+)'/.exec(l) && 'no export: ' + (/module '(lib\/[^']+|[^']+)'/.exec(l)?.[1] || '').replace(/^\..*/, 'own') + ' ' + /named '([^']+)'/.exec(l)[1]) ||
-  (/is not a function/.test(l) && 'not a function: .' + (/([\w$]+) is not a function/.exec(l)?.[1] || '?')) || (/reading '([^']+)'/.exec(l) && 'nothing there reading .' + /reading '([^']+)'/.exec(l)[1]) || (/(\w+) is not defined/.exec(l) && 'not defined: ' + /(\w+) is not defined/.exec(l)[1]) || (/([A-Z]\w*Error)/.exec(l)?.[1] || null)
-
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const me = await spawnAccount(), games = gameList(me).filter((w) => w.portable), tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'survey-'))
   const jobs = games.map((w, i) => ({ w, g: 'g' + (i + 1), dir: path.join(tmp, 'g' + (i + 1)) })), lines = []
   await Promise.all([0, 1, 2, 3].map(async () => { for (let j; (j = jobs.shift());) {
     try { cloneGame(me, j.w.address, j.dir) } catch { lines.push([j.g, 'could not be fetched']); continue }
     const own = look(j.dir, j.g), r = await run(j.dir)
-    const n = /Distinct errors: (\d+)/.exec(r.out)?.[1]
-    const kinds = {}; for (const l of r.out.split('\n')) { const k = kind(l); if (k) kinds[k] = (kinds[k] || 0) + 1 }
-    lines.push([j.g, `${own.js} js, ${own.ejected} ejected, ${own.yml} yml; ran ${r.code === 0 ? 'to the end' : 'and stopped (' + r.code + ')'}; distinct errors ${n ?? '?'}`, Object.entries(kinds).map(([k, v]) => `${k} x${v}`).slice(0, 12).join(' | ')])
+    const errs = r.out.split('\n').filter((l) => l.startsWith('ERR ')).map((l) => l.slice(4))
+    lines.push([j.g, `${own.js} js, ${own.ejected} ejected, ${own.yml} yml; ${r.code === 0 ? 'ran to the end' : 'stopped (' + r.code + ')'}; errors ${errs.length}`])
+    for (const e of errs) note('errors', e, j.g)
   } }))
   console.log('== games'); for (const l of lines.sort((a, b) => a[0].slice(1) - b[0].slice(1))) console.log(l.join(': '))
   for (const [k, m] of uses) {
     console.log('== ' + k)
     const list = [...m].sort((a, b) => b[1].size - a[1].size)
-    if (k === 'lib') { const by = {}; for (const [n, s] of list) { const [mod, name] = n.split(' '); (by[mod] ||= []).push(`${name}(${s.size})`) } for (const mod in by) console.log((libFiles.has(mod.slice(4)) ? '   ' : 'NO ') + mod + ': ' + by[mod].join(' ')) } else console.log(list.map(([n, s]) => `${n}(${s.size})`).join(' '))
+    if (k === 'lib') { const by = {}; for (const [n, s] of list) { const [mod, name] = n.split(' '); (by[mod] ||= []).push(`${name}(${s.size})`) } for (const mod in by) console.log((libFiles.has(mod.slice(4)) ? '   ' : 'NO ') + mod + ': ' + by[mod].join(' ')) } else if (k === 'errors') for (const [n, s] of list) console.log(`${s.size}: ${n}`); else console.log(list.map(([n, s]) => `${n}(${s.size})`).join(' '))
   }
   fs.rmSync(tmp, { recursive: true, force: true })
 }
