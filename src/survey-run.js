@@ -56,7 +56,20 @@ const madeAt = (file, line) => {
   }
   return o.slice(0, 5).join('')
 }
-const callers = (mine, g) => mine.filter((m) => m[1].startsWith(root + '/') && m !== g).slice(0, 2).map((m) => ' ^^ ' + masked(m[1], +m[2]) + askedOf(m[1], +m[2]) + madeAt(m[1], +m[2]) + origins(m[1], +m[2])).join('')
+// where a local came from when it is a field of something: the head of the function it stands in, and who calls that
+const heldFrom = (file, line) => {
+  const t = fs.readFileSync(file, 'utf8').split('\n'), used = new Set([...(t[line - 1] || '').matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)/g)].map((m) => m[1]).filter((n) => !KEEP.has(n))), o = []
+  for (let i = line - 1; i >= Math.max(0, line - 200) && o.length < 2; i--) {
+    const m = /(?:let|const|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\.[A-Za-z_$][\w$]*/.exec(t[i]); if (!m || !used.has(m[1])) continue
+    let k = i; while (k > 0 && !/\bfunction\b|=>/.test(t[k])) k--
+    const head = t[k], param = new RegExp('\\([^)]*\\b' + m[2].replace(/\$/g, '\\$') + '\\b[^)]*\\)').test(head), made = t.findIndex((l) => new RegExp('(?:const|let|var|import)\\b[^;]*\\b' + m[2].replace(/\$/g, '\\$') + '\\b').test(l))
+    o.push(' [held of ' + (param ? 'an argument' : KEEP.has(m[2]) ? m[2] : made >= 0 ? masked(file, made + 1).slice(0, 200) : 'a name nothing here makes') + '; in ' + masked(file, k + 1).slice(0, 140) + ']')
+    const fn = /function\s+([\w$]+)/.exec(head)?.[1]
+    if (fn && param) for (const f of gameFiles(root).js) fs.readFileSync(f, 'utf8').split('\n').forEach((l, j) => { const c = l.search(new RegExp('(?<!function )(?<![.\\w$])' + fn.replace(/\$/g, '\\$') + '\\(')); if (c >= 0 && o.length < 5) o.push(' [called: ' + masked(f, j + 1, Math.max(0, c - 60)).slice(0, 200) + ']') })
+  }
+  return o.join('')
+}
+const callers = (mine, g) => mine.filter((m) => m[1].startsWith(root + '/') && m !== g).slice(0, 2).map((m) => ' ^^ ' + masked(m[1], +m[2]) + askedOf(m[1], +m[2]) + madeAt(m[1], +m[2]) + heldFrom(m[1], +m[2]) + origins(m[1], +m[2])).join('')
 const out = new Set()
 const tell = (where, e) => {
   const frames = String(e?.stack || '').split('\n').slice(1), mine = frames.map((l) => /(?:file:\/\/)?(\/[^\s):]+\.m?js)(?:\?[^:]*)?:(\d+)/.exec(l)).filter(Boolean)

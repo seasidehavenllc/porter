@@ -553,6 +553,14 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
           for (const it of topLevel(`fn ${more[1]}(k: Thing${extra}) -> f32 { return 0.; }`)) pool.set(it.name, it)
           fixedAny = true; continue
         }
+        // something written on the corner that its struct doesn't name: a field more, of the kind it is given
+        const lost = /struct member (\w+) not found|no (?:member|field)(?: named)? '?(\w+)/.exec(said), kept = lost && (lost[1] || lost[2])
+        const gives = kept && new RegExp('\\b\\w+\\.' + kept + '\\s*=\\s*(vec[234]f\\b|vec[234]\\b)?').exec(text)
+        if (gives && !new RegExp('struct\\s+VertexOutput\\s*\\{[^}]*\\b' + kept + '\\s*:').test(text)) {
+          const kind = gives[1] ? gives[1].replace(/f?$/, 'f') : 'f32', has = /struct\s+VertexOutput\s*\{/.exec(text)
+          text = has ? text.slice(0, has.index + has[0].length) + ` ${kept}: ${kind},` + text.slice(has.index + has[0].length) : `struct VertexOutput { at: vec3f, ${kept}: ${kind} }\n` + text
+          fixedAny = true; continue
+        }
         // a vec3 returned where a vec4 is wanted: the colour, opaque
         if (/returned 'vec3<f32>', expected 'vec4<f32>'/.test(said)) {
           const line = code.split('\n')[e.lineNum - 1] || ''
