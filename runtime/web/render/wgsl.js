@@ -85,9 +85,11 @@ struct Thing { slot: u32 }
 ${CAMERA_STRUCT}
 @group(0) @binding(0) var<uniform> camera: Camera_;
 @group(0) @binding(1) var<storage, read> things_: array<f32>;
-@group(0) @binding(2) var<uniform> lamps_: array<vec4f, 130>;
+@group(0) @binding(2) var<uniform> lamps_: array<vec4f, 136>;
 @group(0) @binding(3) var repeatSampler: sampler;
 @group(0) @binding(4) var clampSampler: sampler;
+@group(0) @binding(9) var linearSampler: sampler;
+@group(0) @binding(10) var nearestSampler: sampler;
 @group(0) @binding(5) var<storage, read> bones_: array<vec4f>;
 @group(0) @binding(6) var surfColor_: texture_2d_array<f32>;
 @group(0) @binding(7) var surfNormal_: texture_2d_array<f32>;
@@ -150,7 +152,10 @@ fn blackout(k: Thing) -> f32 { return 0.; }
 fn boneBase_(k: Thing) -> i32 { return i32(F_(k, 20u)); }
 // lib/motion's body: over 0 once the thing has posed bones this picture
 fn motion_body_first(k: Thing) -> f32 { return select(0., 1., boneBase_(k) >= 0); }
-fn boneBox_(k: Thing) -> f32 { let b = boneBase_(k); if (b < 0) { return 1.; } return max(bones_[u32(b)].w, 1e-3); }
+fn boneBox_(k: Thing) -> f32 { let b = boneBase_(k); if (b < 0) { return 1.; } let w = bones_[u32(b)].w; return select(max(w, 1e-3), 1., w < 0.); }
+// a skeleton of the game's own says how many bones it has as less than nothing; a person has 18
+fn boneOwn_(k: Thing) -> bool { let b = boneBase_(k); if (b < 0) { return false; } return bones_[u32(b)].w < 0.; }
+fn boneCount_(k: Thing) -> u32 { let b = boneBase_(k); if (b < 0) { return 18u; } let w = bones_[u32(b)].w; return select(18u, u32(-w + .5), w < 0.); }
 fn boneAt(k: Thing, i: u32) -> vec3f { let b = boneBase_(k); if (b < 0) { return vec3f(at_x(k), at_y(k), at_z(k)); } return bones_[u32(b) + i * 2u].xyz; }
 // a bone's turn as the world sees it; boneTurn, the contract's, is in the body's own frame: a shader
 // turns it into the world with rotate(q.xyz, k), as games do
@@ -172,20 +177,22 @@ fn unrotate_(v: vec3f, k: Thing) -> vec3f {
   let cx = cos(x); let sx = sin(x); p = vec3f(p.x, p.y * cx + p.z * sx, -p.y * sx + p.z * cx);
   let cz = cos(z); let sz = sin(z); return vec3f(p.x * cz + p.y * sz, -p.x * sz + p.y * cz, p.z);
 }
-fn boneRest_(k: Thing, i: u32) -> vec3f { let b = boneBase_(k); if (b < 0) { return restJoints_[min(i, 17u)]; } return bones_[u32(b) + 36u + i].xyz; }
+fn boneRest_(k: Thing, i: u32) -> vec3f { let b = boneBase_(k); if (b < 0) { return restJoints_[min(i, 17u)]; } return bones_[u32(b) + boneCount_(k) * 2u + i].xyz; }
 struct MotionSkin { at: vec3f, normal: vec3f }
 // lib/motion/skin's: the thing's own size, each way (meters a box unit), by which a skinned point at rest is a point in meters
 fn motionSize(k: Thing) -> vec3f { return max(vec3f(size_x(k), size_y(k), size_z(k)), vec3f(1e-9)); }
 fn motionSkin(p: vec3f, n: vec3f, b: vec4u, w: vec4f, k: Thing) -> MotionSkin {
   var s: MotionSkin; s.at = p; s.normal = n;
   if (boneBase_(k) < 0) { return s; }
-  let rest = vec3f(p.x, p.y + .5, p.z) * 1.8;
+  let own = boneOwn_(k); let count = boneCount_(k);
+  let rest = select(vec3f(p.x, p.y + .5, p.z) * 1.8, p, own);
+  let meters = select(vec3f(boneBox_(k)), motionSize(k), own);
   var at = vec3f(0.); var nn = vec3f(0.); var total = 0.;
   for (var i = 0u; i < 4u; i++) {
     let wi = w[i]; if (wi <= 0.) { continue; }
-    let bi = select(1u, b[i], b[i] < 18u);
+    let bi = select(min(1u, count - 1u), b[i], b[i] < count);
     let q = boneTurnWorld_(k, bi);
-    at += wi * (boneAt(k, bi) + motionTurns(q, (rest - boneRest_(k, bi)) * boneBox_(k)));
+    at += wi * (boneAt(k, bi) + motionTurns(q, (rest - boneRest_(k, bi)) * meters));
     nn += wi * motionTurns(q, n);
     total += wi;
   }
@@ -196,6 +203,12 @@ fn motionSkin(p: vec3f, n: vec3f, b: vec4u, w: vec4f, k: Thing) -> MotionSkin {
   s.normal = normalize(unrotate_(nn, k));
   return s;
 }
+// lib/motion's: a point or a normal of a body at rest, carried by one bone or by up to four
+fn boned(p: vec3f, bone: u32, k: Thing) -> vec3f { return motionSkin(p, vec3f(0., 1., 0.), vec4u(bone, 0u, 0u, 0u), vec4f(1., 0., 0., 0.), k).at; }
+fn bonedNormal(n: vec3f, bone: u32, k: Thing) -> vec3f { return motionSkin(vec3f(0.), n, vec4u(bone, 0u, 0u, 0u), vec4f(1., 0., 0., 0.), k).normal; }
+fn skinned(p: vec3f, b: vec4u, w: vec4f, k: Thing) -> vec3f { return motionSkin(p, vec3f(0., 1., 0.), b, w, k).at; }
+fn skinnedNormal(n: vec3f, b: vec4u, w: vec4f, k: Thing) -> vec3f { return motionSkin(vec3f(0.), n, b, w, k).normal; }
+fn faceNormal(n: vec3f) { }
 fn srgbIn_(c: vec3f) -> vec3f { return pow(max(c, vec3f(0.)), vec3f(2.2)); }
 fn faceView_(n: vec3f, at: vec3f) -> vec3f { let m = normalize(n); return select(-m, m, dot(m, camera.at - at) >= 0.); }
 fn meshTexel_(raw: u32, uv: vec2f) -> vec4f { return vec4f(1.); }
@@ -234,7 +247,9 @@ fn lamplight(at: vec3f, normal: vec3f) -> vec3f {
   }
   return sum;
 }
-fn ambient(at: vec3f, normal: vec3f) -> vec3f { return mix(vec3f(.02, .022, .028), vec3f(.07, .09, .13), normal.y * .5 + .5) * (1. + .5 * camera.sunColor.a); }
+// the light of the game's own sky (its fn environment, else fn sky), gathered from six sides now and then; the last six of lamps_
+fn skyCube_(n: vec3f) -> vec3f { let w = n * n; return lamps_[select(131u, 130u, n.x >= 0.)].rgb * w.x + lamps_[select(133u, 132u, n.y >= 0.)].rgb * w.y + lamps_[select(135u, 134u, n.z >= 0.)].rgb * w.z; }
+fn ambient(at: vec3f, normal: vec3f) -> vec3f { if (lamps_[130].w > .5) { return skyCube_(normalize(normal)); } return mix(vec3f(.02, .022, .028), vec3f(.07, .09, .13), normal.y * .5 + .5) * (1. + .5 * camera.sunColor.a); }
 fn specular(at: vec3f, normal: vec3f, roughness: f32, f0: vec3f) -> vec3f {
   let v = normalize(camera.at - at); let l = sunDirection(); let h = normalize(l + v);
   let a = max(roughness * roughness, .002); let nh = max(dot(normal, h), 0.); let nl = max(dot(normal, l), 0.);
@@ -285,7 +300,8 @@ export function closure(seedText, pool) {
 
 // ---- one file's module ---------------------------------------------------------------------------
 // layout: [{ name, format }] the vertex attributes after `at`; info: { vertexCount, hasThirdParam }
-export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn = '' }) {
+// placed: each instance has a place of its own, three vec4s at locations 12 to 14, read as place0_, place1_, place2_
+export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn = '', placed = false }) {
   const own = new Map()
   for (const it of topLevel(shaderText + '\n' + extraOwn)) if (OWN.has(it.name) && !own.has(it.name)) own.set(it.name, it)
   // VertexOutput, augmented with what the contract gives every fragment
@@ -339,10 +355,11 @@ export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn 
     ? `v.at = vec3f(quad(vi) - .5, 0.);`
     : `v.at = at_;`
   const callV = own.get('vertex')
-    ? `let c = vertex(v, k${vSig && vSig.params.length >= 3 ? ', inst.y' : ''});`
+    ? `let c = vertex(v${vSig && vSig.params.length < 2 ? '' : ', k'}${vSig && vSig.params.length >= 3 ? ', inst.y' : ''});`
     : `var c: VertexOutput; c.at = toWorld(v.at, k);`
   const vs = `
-@vertex fn vs_(@builtin(vertex_index) vi: u32, @location(0) at_: vec3f, ${attrs.map((a) => a + ', ').join('')}@location(15) inst: vec2u) -> IO_ {
+@vertex fn vs_(@builtin(vertex_index) vi: u32, @location(0) at_: vec3f, ${attrs.map((a) => a + ', ').join('')}${placed ? '@location(12) pl0: vec4f, @location(13) pl1: vec4f, @location(14) pl2: vec4f, ' : ''}@location(15) inst: vec2u) -> IO_ {
+  ${placed ? 'place0_ = pl0; place1_ = pl1; place2_ = pl2;' : ''}
   var v: VertexInput; ${vbody} v.vertexIndex = vi; ${layout.map((a, i) => `v.${a.name} = a${i};`).join(' ')}
   let k = Thing(inst.x);
   ${callV}
@@ -363,7 +380,7 @@ export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn 
 }`
   // the shared declarations it reaches, lit and Painted_ included
   const deps = closure([VI, VO, ownText, vs, fs].join('\n'), pool)
-  const code = [PRELUDE, VI, VO, deps.map((d) => d.text).join('\n'), ownText, IO, vs, fs].join('\n')
+  const code = [PRELUDE, placed ? 'var<private> place0_: vec4f; var<private> place1_: vec4f; var<private> place2_: vec4f;' : '', VI, VO, deps.map((d) => d.text).join('\n'), ownText, IO, vs, fs].join('\n')
   return { code, vars: deps.filter((d) => d.kind === 'var').map((d) => d.name), voFields: userFields }
 }
 

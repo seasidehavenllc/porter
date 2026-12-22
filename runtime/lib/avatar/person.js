@@ -147,3 +147,25 @@ export function rolled(n = 0) {
     wear: [{ kind: 'top', tone: pick(['#2d5c8a', '#8a2d3c', '#3c6e47', '#6b5a2d', '#444c56'], 3), sleeve: r(4) > 0.5 ? 'long' : 'short' }, { kind: 'legs', tone: pick(['#25303d', '#4a3c2c', '#2f2f35'], 5) }, { kind: 'shoes', tone: '#151519' }],
   })
 }
+
+// ---- what a game's own art asks of a person besides
+export const TALL = 1.8 // meters of the box a person is made in
+export const NB = BONES.length
+// what a corner is made of, as a number a shader reads. A name this list lacks has a number of its own, never none:
+// a game writes them into its shaders
+const named = (list) => { const o = {}; list.forEach((n, i) => { o[n] = i }); let next = 200; return new Proxy(o, { get(t, k) { if (typeof k !== 'string' || k === 'then' || k === 'toJSON') return undefined; if (!(k in t)) t[k] = next < 255 ? next++ : 255; return t[k] } }) }
+export const MATTERS = ['skin', 'hair', 'cloth', 'knit', 'denim', 'leather', 'rubber', 'plastic', 'metal', 'glass', 'wood', 'stone', 'moss', 'fur', 'bone', 'slime', 'paper', 'sand', 'eye', 'earth', 'grass', 'snow', 'ice', 'water', 'brick', 'glow', 'gem', 'scale', 'feather']
+export const MATTER = named(MATTERS)
+// a face's numbers by name, as a shader asks for them
+export const FACE = ['eyeX', 'eyeY', 'eyeSize', 'eyeWide', 'eyeTilt', 'lid', 'lash', 'iris', 'browHigh', 'browTilt', 'mouthY', 'mouthWide', 'curve', 'open', 'blush', 'lips']
+export const FI = named(FACE)
+const clip8 = (x) => Math.min(255, Math.max(0, x))
+export const rgb8 = (t, d) => (Array.isArray(t) ? t.slice(0, 3) : typeof t === 'string' && /^#?[0-9a-f]{6}/i.test(t) ? hex(t).map((x) => Math.round(x * 255)) : d ? rgb8(d) : [200, 200, 200])
+export const pack8 = (c) => (c[0] & 255) | ((c[1] & 255) << 8) | ((c[2] & 255) << 16)
+export const unpack8 = (n) => [n & 255, (n >> 8) & 255, (n >> 16) & 255]
+export const shade8 = (c, k) => c.slice(0, 3).map((x) => clip8(x * k))
+export const mix8 = (a, b, t) => [0, 1, 2].map((i) => a[i] + (b[i] - a[i]) * t)
+// the light a person's few tones make together from afar: the first counts most
+export function shares(tones) { const w = [0.5, 0.3, 0.2], o = [0, 0, 0]; let sum = 0; w.forEach((k, i) => { const t = tones?.[i]; if (!t) return; sum += k; for (let c = 0; c < 3; c++) o[c] += k * (t[c] / 255) ** 2.2 }); return o.map((x) => x / (sum || 1)) }
+// the skeleton of someone read: J, each joint's place at rest, in meters
+export const bodyOf = (who, shape) => ({ J: who?.J || joints(segments(shape || {})), S: BONES.map(() => [1, 1, 1]) })

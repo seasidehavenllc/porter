@@ -17,6 +17,10 @@ export function mesh(m, lod, t) {
   drawn(m, read(text), { form }, 2)
 }
 
+// a voxel person's own proportions, for a game whose art is made on this one
+export const body = () => ({ head: 1.7, legs: 0.85, arms: 0.95, torso: 0.95, wide: 1.08, bulk: 1.3, hands: 1.2, feet: 1.3, neck: 0.7 })
+export { roll, nobody } from './dice.js'
+
 export const shader = `
 struct VertexOutput { at: vec3f, normal: vec3f, color: vec4f, what: vec4f }
 fn vertex(v: VertexInput, k: Thing) -> VertexOutput {

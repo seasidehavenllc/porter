@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import fs from 'node:fs'
 import path from 'node:path'
 import * as acorn from 'acorn'
+import { puts } from './puts.js'
 
 const LIB = path.join(path.dirname(fileURLToPath(import.meta.url)), 'lib')
 
@@ -72,8 +73,8 @@ export async function resolve(spec, context, next) {
     for (const f of [path.join(LIB, name + '.js'), path.join(LIB, name, 'index.js')]) if (fs.existsSync(f)) return { url: pathToFileURL(f).href, shortCircuit: true }
     return { url: 'porter-missing:' + spec, shortCircuit: true }
   }
-  if ((spec.startsWith('./') || spec.startsWith('../')) && context.parentURL?.startsWith('file:') && !path.extname(spec)) {
-    const base = path.resolve(path.dirname(fileURLToPath(context.parentURL)), spec)
+  if ((spec.startsWith('./') || spec.startsWith('../')) && context.parentURL?.startsWith('file:') && /^(\.m?js)?$/.test(path.extname(spec)) && !(path.extname(spec) && fs.existsSync(path.resolve(path.dirname(fileURLToPath(context.parentURL)), spec)))) {
+    const base = path.resolve(path.dirname(fileURLToPath(context.parentURL)), spec).replace(/\.m?js$/, '')
     for (const f of [base + '.js', base + '.mjs', path.join(base, 'index.js')]) if (fs.existsSync(f)) return { url: pathToFileURL(f).href, shortCircuit: true }
     // an ejected file's neighbour that was not ejected: the library's
     const root = rootOf(fileURLToPath(context.parentURL))
@@ -90,7 +91,7 @@ export async function load(url, context, next) {
   // Game files are ES modules whatever their folder's package.json says.
   if (url.startsWith('file:') && url.endsWith('.js') && !url.includes('/node_modules/') && !url.includes('/porter/runtime/')) {
     const r = await next(url, { ...context, format: 'module' })
-    return { ...r, format: 'module', source: asking ? await lenient(String(r.source), url, asking) : r.source }
+    return { ...r, format: 'module', source: ((t) => puts(t) ?? t)(String(asking ? await lenient(String(r.source), url, asking) : r.source)) }
   }
   return next(url, context)
 }

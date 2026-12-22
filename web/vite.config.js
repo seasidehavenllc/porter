@@ -1,4 +1,5 @@
 // The porter's web build. GAME=<folder of a Spawn game> picks the game.
+import { puts } from '../runtime/puts.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -204,9 +205,10 @@ function game() {
         const at = path.resolve(path.dirname(importer), id)
         const name = (dir) => path.relative(dir, at).replace(/\\/g, '/').replace(/\.m?js$/, '')
         if (inside(LIB, importer) && inside(LIB, at)) { const n = name(LIB); for (const g of [n + '.js', n + '.mjs']) if (ejected(path.join(GAME, g))) return path.join(GAME, g) }
-        if (inside(GAME, importer) && inside(GAME, at) && !fs.existsSync(at) && !fs.existsSync(at + '.js') && !fs.existsSync(at + '.mjs')) return libFile(name(GAME)) || null
+        if (inside(GAME, importer) && inside(GAME, at) && !fs.existsSync(at) && !fs.existsSync(at + '.js') && !fs.existsSync(at + '.mjs')) return libFile(name(GAME)) || '\0missing:lib/' + name(GAME)
       }
     },
+    transform(code, id) { const f = id.split('?')[0]; if (/\.m?js$/.test(f) && inside(GAME, f) && !f.includes('/node_modules/')) { const t = puts(code); if (t !== null) return { code: t, map: null } } },
     load(id) {
       if (id.startsWith('\0missing:')) return `export default new Proxy(function(){},{get:()=>()=>{}});console.warn('porter: no library module ${id.slice(9)}')`
       if (id !== '\0virtual:game') return

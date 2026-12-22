@@ -2,7 +2,7 @@
 // pose, placed at the thing (feet at the bottom of its size, turned by its rotation.y).
 // Out: per bone two vec4s, [x, y, z, 0] and a quaternion [x, y, z, w].
 import { PARENT, BONES, BI, ownArt } from '../../lib/avatar/person.js'
-import { poseOf } from '../../lib/motion.js'
+import { poseOf, footsteps } from '../../lib/motion.js'
 
 const qmul = (a, b) => [
   a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
@@ -147,6 +147,7 @@ export function bonesOf(t, who, now, out, o) {
       P[b] = [P[p][0] + r[0], P[p][1] + r[1], P[p][2] + r[2]]
     }
   }
+  if (pose.reach || pose.aims) reaches(t, pose, P, Q, PARENT, BI, [a[1], a[2], a[3]], [ms, ms, ms], Q[0], (b) => b === BI.leftFoot || b === BI.rightFoot)
   ground(who, P, Q, feet[1])
   for (let b = 0; b < BONES.length; b++) out.set([P[b][0], P[b][1], P[b][2], b === 0 ? who.box || 1 : 0, Q[b][0], Q[b][1], Q[b][2], Q[b][3]], o + b * 8)
   const k = who.box || 1
@@ -199,3 +200,118 @@ function ground(who, P, Q, floor) {
 }
 // per bone two vec4s posed, then per bone its rest joint (meters of a 1.8 m box) as a vec4
 export const BONE_FLOATS = BONES.length * 12
+
+// ---- reaching and looking, on any skeleton
+const slerp = (a, b, k) => { let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]; const s = d < 0 ? -1 : 1; d = Math.abs(d); let x = 1 - k, y = k; if (d < 0.9995) { const w = Math.acos(d), n = Math.sin(w); x = Math.sin((1 - k) * w) / n; y = Math.sin(k * w) / n } const q = [0, 1, 2, 3].map((i) => a[i] * x + b[i] * y * s), l = Math.hypot(...q) || 1; return q.map((v) => v / l) }
+const isUnder = (PAR, b, top) => { for (let i = b, n = 0; i >= 0 && n < 256; i = PAR[i], n++) if (i === top) return true; return false }
+// turn a bone and all that hangs from it about where it stands
+function swing(P, Q, PAR, top, q) { const O = P[top]; for (let b = 0; b < P.length; b++) if (isUnder(PAR, b, top)) { Q[b] = qmul(q, Q[b]); if (b !== top) { const r = qrot(q, sub(P[b], O)); P[b] = [O[0] + r[0], O[1] + r[1], O[2] + r[2]] } } }
+// bring bone c to T by the two over it, the middle one keeping its way or going to the pole's
+export function reachTo(P, Q, PAR, c, T, pole, keep) {
+  const m = PAR[c], u = m >= 0 ? PAR[m] : -1
+  if (m < 0) return
+  const was = Q[c]
+  if (u < 0) { swing(P, Q, PAR, m, fromTo(sub(P[c], P[m]), sub(T, P[m]))); if (keep) Q[c] = was; return }
+  const H = P[u], L1 = len(sub(P[m], H)), L2 = len(sub(P[c], P[m]))
+  if (L1 < 1e-5 || L2 < 1e-5) return
+  const to = sub(T, H), d = Math.max(Math.abs(L1 - L2) + 1e-4, Math.min(L1 + L2 - 1e-4, len(to))), way = unit(to)
+  const kh = pole ? sub(pole, H) : sub(P[m], H), al = dot(kh, way)
+  let n = [kh[0] - way[0] * al, kh[1] - way[1] * al, kh[2] - way[2] * al]
+  if (len(n) < 1e-5) n = Math.abs(way[1]) < 0.9 ? [0, 1, 0] : [0, 0, -1]
+  n = unit(n)
+  const a = Math.acos(Math.max(-1, Math.min(1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d))))
+  const K = [0, 1, 2].map((i) => H[i] + (way[i] * Math.cos(a) + n[i] * Math.sin(a)) * L1), E = [0, 1, 2].map((i) => H[i] + way[i] * d)
+  swing(P, Q, PAR, u, fromTo(sub(P[m], H), sub(K, H)))
+  swing(P, Q, PAR, m, fromTo(sub(P[c], P[m]), sub(E, P[m])))
+  if (keep) { const back = qmul(was, [-Q[c][0], -Q[c][1], -Q[c][2], Q[c][3]]); swing(P, Q, PAR, c, back) }
+}
+function reaches(t, pose, P, Q, PAR, index, mid, size, turn, keeps) {
+  const place = (v, to) => {
+    let o = mid, s = size, q = turn
+    if (to?.at) { const z = to.size, r = to.rotation; o = [to.at[1], to.at[2], to.at[3]]; s = z ? [z[0], z[1], z[2]] : [1, 1, 1]; q = r ? qeuler(r[0], r[1], r[2]) : [0, 0, 0, 1] }
+    const r = qrot(q, [v[0] * s[0], v[1] * s[1], v[2] * s[2]])
+    return [o[0] + r[0], o[1] + r[1], o[2] + r[2]]
+  }
+  for (const i of pose.reach || []) {
+    const b = index[i.bone]
+    if (b === undefined || !(i.k > 0)) continue
+    const T = place(i.at, i.to), F = P[b]
+    reachTo(P, Q, PAR, b, i.k >= 1 ? T : F.map((v, j) => v + (T[j] - v) * i.k), i.pole && place(i.pole, i.to), keeps(b))
+  }
+  for (const i of pose.aims || []) {
+    const b = index[i.bone]
+    if (b === undefined || !(i.k > 0)) continue
+    const way = sub(place(i.at, i.to), P[b])
+    if (len(way) < 1e-5) continue
+    swing(P, Q, PAR, b, slerp([0, 0, 0, 1], fromTo(qrot(Q[b], [0, 0, -1]), way), Math.min(1, i.k)))
+  }
+}
+
+// ---- a skeleton of the game's own (rigs.js). Out: per bone its place in the world (bone 0's fourth number is
+// less than nothing: how many bones, so the shader knows it is not a person) and its turn from rest, then each
+// one's rest in the box.
+const lives = new WeakMap()
+let stepsAt = -1
+export const rigFloats = (R) => R.names.length * 12
+export function bonesOfRig(t, R, now, out, o) {
+  const a = t.at, s = t.size ? [t.size[0], t.size[1], t.size[2]] : [1, 1, 1], r = t.rotation, n = R.names.length
+  const mid = [a[1], a[2], a[3]], turn = r ? qeuler(r[0], r[1], r[2]) : [0, 0, 0, 1]
+  const key = t.__raw || t
+  let L = lives.get(key)
+  if (!L || L.R !== R) lives.set(key, (L = { R, at: now, x: mid[0], z: mid[2], phase: 0, w: 0, f: 0, r: 0, speed: 0, lag: [], planted: [] }))
+  const dt = Math.min(0.1, Math.max(0, now - L.at)); L.at = now
+  if (stepsAt !== now) { stepsAt = now; footsteps.length = 0 }
+  const pose = poseOf(t, now), P = [], Q = [], rest = []
+  let base = turn, sink = 0
+  if (pose.limp) { base = qmul(turn, axis(0, 0, 1, 1.45 * pose.limp)); sink = -0.5 * (s[1] - Math.min(s[0], s[1])) * pose.limp }
+  for (const b of R.order) {
+    const e = pose.get(R.names[b]), p = R.parent[b], own = R.turn[b] ? qeuler(...R.turn[b]) : null
+    rest[b] = p < 0 ? own || [0, 0, 0, 1] : own ? qmul(rest[p], own) : rest[p]
+    const D = p < 0 ? base : Q[p], from = p < 0 ? [0, 0, 0] : R.at[p], mv = e ? e.move : null
+    const off = qrot(D, [0, 1, 2].map((i) => (R.at[b][i] - from[i] + (mv ? mv[i] : 0)) * s[i]))
+    const O = p < 0 ? [mid[0], mid[1] + sink, mid[2]] : P[p]
+    P[b] = [O[0] + off[0], O[1] + off[1], O[2] + off[2]]
+    let q = D
+    if (e) { const c = rest[b], l = qeuler(e.turn[0], e.turn[1], e.turn[2]); q = qmul(D, qmul(qmul(c, l), [-c[0], -c[1], -c[2], c[3]])) }
+    if (R.loose[b] > 0) { const was = L.lag[b]; q = L.lag[b] = was ? slerp(was, q, 1 - Math.exp(-dt / R.loose[b])) : q }
+    Q[b] = q
+  }
+  walk(t, R, L, dt, P, Q, s, mid, turn, pose)
+  if (pose.reach || pose.aims) reaches(t, pose, P, Q, R.parent, R.index, mid, s, turn, (b) => R.legs.some((l) => l[l.length - 1] === b))
+  for (let b = 0; b < n; b++) {
+    out[o + b * 8] = P[b][0]; out[o + b * 8 + 1] = P[b][1]; out[o + b * 8 + 2] = P[b][2]; out[o + b * 8 + 3] = b ? 0 : -n
+    for (let i = 0; i < 4; i++) out[o + b * 8 + 4 + i] = Q[b][i]
+    for (let i = 0; i < 3; i++) out[o + n * 8 + b * 4 + i] = R.at[b][i]
+    out[o + n * 8 + b * 4 + 3] = 0
+  }
+}
+// It goes by itself: its legs step in turn as it moves, its wings beat in the air. A clip that poses them has them.
+function walk(t, R, L, dt, P, Q, s, mid, turn, pose) {
+  const dx = mid[0] - L.x, dz = mid[2] - L.z
+  L.x = mid[0]; L.z = mid[2]
+  const dist = Math.hypot(dx, dz), speed = dt > 0 && dist < 2 ? dist / dt : L.speed, k = 1 - Math.exp(-dt * 10)
+  const air = !!t['motion/move']?.airborne
+  L.speed += (speed - L.speed) * k
+  L.w += ((air || pose.limp ? 0 : Math.min(1, L.speed / 0.4)) - L.w) * k
+  if (dist > 1e-5 && dist < 2) { L.f += (dx / dist - L.f) * k; L.r += (dz / dist - L.r) * k }
+  if (R.wings.length && (air || t['motion/move']?.wings > 0)) {
+    L.beat = ((L.beat || 0) + dt * 2.5) % 1
+    R.wings.forEach((w) => { if (w.some((b) => pose.has(R.names[b]))) return; const side = Math.sign(R.at[w[0]][0]) || 1, ax = qrot(turn, [0, 0, 1]), a = 0.7 * Math.sin(L.beat * 6.283) * side; swing(P, Q, R.parent, w[0], axis(ax[0], ax[1], ax[2], a)) })
+  }
+  if (!R.legs.length || pose.limp) return
+  const tall = Math.max(0.05, len(sub(P[R.legs[0][0]], P[R.legs[0][R.legs[0].length - 1]]))), reach = tall * 1.1
+  if (dist < 2) L.phase = (L.phase + dist / Math.max(0.05, reach * 2)) % 1
+  const N = R.legs.length
+  R.legs.forEach((l, i) => {
+    if (l.some((b) => pose.has(R.names[b]) || pose.reach?.some((x) => x.bone === R.names[b]))) return
+    const c = l[l.length - 1], row = N > 2 ? Math.floor(i / 2) : 0
+    if (!(L.w > 0.01)) return
+    // half of each stride on the ground going back, half in the air coming forward; neighbors in turn
+    const ph = (L.phase + ((i + row) % 2) * 0.5) % 1, planted = ph < 0.5, u = planted ? ph * 2 : (ph - 0.5) * 2
+    const go = (planted ? 0.5 - u : u - 0.5) * reach * L.w, up = planted ? 0 : Math.sin(u * Math.PI) * tall * 0.25 * L.w
+    const F = P[c]
+    reachTo(P, Q, R.parent, c, [F[0] + L.f * go, F[1] + up, F[2] + L.r * go], null, true)
+    if (planted && L.planted[i] === false) footsteps.push({ thing: t, bone: R.names[c], x: F[0], y: F[1], z: F[2] })
+    L.planted[i] = planted
+  })
+}

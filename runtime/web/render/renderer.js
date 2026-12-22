@@ -5,12 +5,17 @@
 import { emptySurfaces, loadSurfaces } from './surfaces.js'
 import { buildMesh, STRIDE, oklch, rotYXZ, Floats } from './geometry.js'
 import { world, having, time, Query } from '../../things.js'
-import { setSolids } from '../../physics.js'
+import { setSolids, raycast } from '../../physics.js'
+import { land as gameLand } from '../../land.js'
+import { callTextures, makeTexture, wgslTexture, layered, isPicture, unfiltered } from './textures.js'
+import { landText, createLandDrawing } from './land.js'
+import { scatterText, createScatter } from './scatter.js'
 import { rigOf, bodyOfArt, descriptions, describe } from '../../lib/avatar/person.js'
 import { figure } from '../../lib/avatar/figure.js'
 import { attributes as LIB_ATTRS, material } from '../../lib/mesh.js'
 import * as voxelLib from '../../lib/avatar/voxel.js'
-import { bonesOf, BONE_FLOATS, qeuler } from './bones.js'
+import { bonesOf, bonesOfRig, rigFloats, BONE_FLOATS, qeuler } from './bones.js'
+import { RIGS, rigOfThing } from '../../rigs.js'
 import { PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix, fixLogicMix, renameReserved, unreserved } from './wgsl.js'
 
 // the land: world-space cubes, each wearing the surface its voxel() names, else the land's dye
@@ -178,11 +183,11 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
   // textures, game-wide by name: texture vars and name(uv) samplers
   const textureDefs = new Map() // name -> source spec
   for (const [, m] of all) if (m.textures && typeof m.textures === 'object') for (const [n, spec] of Object.entries(m.textures)) if (!textureDefs.has(n)) textureDefs.set(n, spec)
-  const callTex = (t) => { for (const n of textureDefs.keys()) t = t.replace(new RegExp(`(?<![\\w.])${n}\\s*\\(`, 'g'), `${n}_t(`); return t }
-  const fixText = (t) => callTex(t).replace(/\bfn (\w+)_t\(/g, 'fn $1_t(')
+  const callTex = (t) => callTextures(t, textureDefs)
+  const fixText = callTex
 
   const pool = collectShared(texts.map(fixText))
-  const addPool = (text) => { for (const it of topLevel(text)) if (it.name && !pool.has(it.name)) pool.set(it.name, it) }
+  const addPool = (text) => { for (const it of topLevel(text)) if (it.name && !pool.has(it.name) && !/^(vertex|fragment|keep|overlay|VertexOutput)$/.test(it.name)) pool.set(it.name, it) }
   // the library files a game ejected: what their shaders say stands behind the game's and the porter's own,
   // asked for by name when a shader reaches a name nothing else gives
   const libPool = collectShared(libs.map(([, m]) => srcOf(m)).filter(Boolean).map(fixText))
@@ -268,7 +273,10 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
   const surfaceNames = [...surfacePaths.keys()]
   addPool(surfaceNames.map((n, i) => `const ${n}: u32 = ${i}u;`).join('\n'))
   addPool(`fn surface(name: u32, c: VertexOutput, meters: f32) -> Surface { return surfaceAt_(name, c.at, faceView_(c.normal, c.at), meters); }`)
-  for (const n of textureDefs.keys()) addPool(`var ${n}: texture_2d<f32>;\nfn ${n}_t(uv: vec2f) -> vec4f { return textureSampleLevel(${n}, clampSampler, uv, 0.); }`)
+  for (const [n, spec] of textureDefs) {
+    const T = wgslTexture(spec), many = layered(spec), whole = !/f32/.test(T), kind = /u32/.test(T) ? 'vec4u' : /i32/.test(T) ? 'vec4i' : 'vec4f', args = many ? 'uv: vec2f, layer: u32' : 'uv: vec2f'
+    addPool(`var ${n}: ${T};\nfn ${n}_t(${args}) -> ${kind} { ${whole || unfiltered(spec?.format) ? `let d = vec2f(textureDimensions(${n})); return textureLoad(${n}, vec2i(clamp(uv, vec2f(0.), vec2f(.9999)) * d), ${many ? 'layer, ' : ''}0);` : `return textureSampleLevel(${n}, ${isPicture(spec) ? 'linearSampler' : 'clampSampler'}, uv, ${many ? 'layer, ' : ''}0.);`} }`)
+  }
 
   // ---- game resources: buffers and textures in group 1, by global binding number ------------------------
   const resources = new Map() // name -> { binding, kind: 'storage'|'uniform'|'texture', gpu }
@@ -302,25 +310,15 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     const bytes = Math.min(size ?? a.byteLength, a.byteLength - off * a.BYTES_PER_ELEMENT, b.size - off * a.BYTES_PER_ELEMENT) & ~3
     if (bytes > 0) device.queue.writeBuffer(b, off * a.BYTES_PER_ELEMENT, a.buffer, a.byteOffset + off * a.BYTES_PER_ELEMENT, bytes)
   }
-  for (const [n, spec] of textureDefs) { const r = resources.get(n); if (r) r.gpu = makeTexture(spec) }
-  function makeTexture(spec) {
-    const src = spec?.source
-    try {
-      if (ArrayBuffer.isView(src) && spec.size) {
-        const [w, h] = spec.size
-        const t = device.createTexture({ size: [w, h], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
-        device.queue.writeTexture({ texture: t }, src, { bytesPerRow: w * 4 }, [w, h])
-        return t
-      }
-      if (src && typeof src === 'object' && 'width' in src && 'height' in src && (typeof OffscreenCanvas !== 'undefined' && src instanceof OffscreenCanvas || src instanceof HTMLCanvasElement || src instanceof ImageBitmap)) {
-        const t = device.createTexture({ size: [src.width, src.height], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
-        device.queue.copyExternalImageToTexture({ source: src }, { texture: t }, [src.width, src.height])
-        return t
-      }
-    } catch (e) { report('textures', e.message) }
-    const t = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
-    device.queue.writeTexture({ texture: t }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1])
-    return t
+  const written = new Map() // array -> the texture made of it
+  await Promise.all([...textureDefs].map(async ([n, spec]) => { const r = resources.get(n); if (!r) return; const m = await makeTexture(device, spec, (e) => report('textures', n + ': ' + e)); r.gpu = m.tex; r.view = m.view; r.sample = unfiltered(spec?.format) ? 'unfilterable-float' : /uint/.test(spec?.format || '') ? 'uint' : /sint/.test(spec?.format || '') ? 'sint' : 'float'; if (m.source && ArrayBuffer.isView(m.source)) written.set(m.source, m) }))
+  // the game's gpu.writeTexture(array, [x, y, z], [w, h, d]): its texels again, or a part of them
+  if (globalThis.gpu) globalThis.gpu.writeTexture = (a, at = [0, 0, 0], size) => {
+    const m = written.get(a)
+    if (!m) return
+    const [w, h, d] = [size?.[0] ?? m.size[0], size?.[1] ?? m.size[1], size?.[2] ?? 1], [x, y, z] = [at[0] || 0, at[1] || 0, at[2] || 0]
+    if (x + w > m.size[0] || y + h > m.size[1] || z + d > m.size[2]) return
+    device.queue.writeTexture({ texture: m.tex, origin: [x, y, z] }, a, { offset: ((z * m.size[1] + y) * m.size[0] + x) * m.bpp, bytesPerRow: m.size[0] * m.bpp, rowsPerImage: m.size[1] }, [w, h, d])
   }
 
   // ---- bind groups ---------------------------------------------------------------------------------
@@ -335,22 +333,25 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     { binding: 6, visibility: VF, texture: { viewDimension: '2d-array' } },
     { binding: 7, visibility: VF, texture: { viewDimension: '2d-array' } },
     { binding: 8, visibility: VF, texture: { viewDimension: '2d-array' } },
+    { binding: 9, visibility: VF, sampler: {} },
+    { binding: 10, visibility: VF, sampler: {} },
   ] })
   let surf = emptySurfaces(device, surfaceNames.length)
   const camBuf = device.createBuffer({ size: CAMERA_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   let thingBuf = device.createBuffer({ size: 4096, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   let boneBuf = device.createBuffer({ size: 4096, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-  const lampBuf = device.createBuffer({ size: 130 * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const lampBuf = device.createBuffer({ size: 136 * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const repeatSampler = device.createSampler({ addressModeU: 'repeat', addressModeV: 'repeat', magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' })
+  const linearSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' }), nearestSampler = device.createSampler({})
   const clampSampler = device.createSampler({ magFilter: 'nearest', minFilter: 'linear' })
   let bind0 = null
-  const makeBind0 = () => { bind0 = device.createBindGroup({ layout: layout0, entries: [{ binding: 0, resource: { buffer: camBuf } }, { binding: 1, resource: { buffer: thingBuf } }, { binding: 2, resource: { buffer: lampBuf } }, { binding: 3, resource: repeatSampler }, { binding: 4, resource: clampSampler }, { binding: 5, resource: { buffer: boneBuf } }, { binding: 6, resource: surf.color.createView({ dimension: '2d-array' }) }, { binding: 7, resource: surf.normal.createView({ dimension: '2d-array' }) }, { binding: 8, resource: surf.orm.createView({ dimension: '2d-array' }) }] }) }
+  const makeBind0 = () => { bind0 = device.createBindGroup({ layout: layout0, entries: [{ binding: 0, resource: { buffer: camBuf } }, { binding: 1, resource: { buffer: thingBuf } }, { binding: 2, resource: { buffer: lampBuf } }, { binding: 3, resource: repeatSampler }, { binding: 4, resource: clampSampler }, { binding: 5, resource: { buffer: boneBuf } }, { binding: 6, resource: surf.color.createView({ dimension: '2d-array' }) }, { binding: 7, resource: surf.normal.createView({ dimension: '2d-array' }) }, { binding: 8, resource: surf.orm.createView({ dimension: '2d-array' }) }, { binding: 9, resource: linearSampler }, { binding: 10, resource: nearestSampler }] }) }
   makeBind0()
   if (surfaceNames.length) loadSurfaces(device, surfaceNames.map((n) => [n, surfacePaths.get(n)]), (m) => report('surfaces', m)).then((s2) => { surf = s2; makeBind0(); stats.surfaces = s2.loaded })
   function group1(vars) {
     const used = vars.map((n) => [n, resources.get(n)]).filter(([, r]) => r && r.kind !== 'sampler')
-    const layout = device.createBindGroupLayout({ entries: used.map(([, r]) => ({ binding: r.binding, visibility: VF, ...(r.kind === 'texture' ? { texture: {} } : { buffer: { type: r.kind === 'uniform' ? 'uniform' : 'read-only-storage' } }) })) })
-    const group = device.createBindGroup({ layout, entries: used.map(([, r]) => ({ binding: r.binding, resource: r.kind === 'texture' ? r.gpu.createView() : { buffer: r.gpu } })) })
+    const layout = device.createBindGroupLayout({ entries: used.map(([, r]) => ({ binding: r.binding, visibility: VF, ...(r.kind === 'texture' ? { texture: { viewDimension: r.view?.dimension || '2d', sampleType: r.sample || 'float' } } : { buffer: { type: r.kind === 'uniform' ? 'uniform' : 'read-only-storage' } }) })) })
+    const group = device.createBindGroup({ layout, entries: used.map(([, r]) => ({ binding: r.binding, resource: r.kind === 'texture' ? r.gpu.createView(r.view) : { buffer: r.gpu } })) })
     return { layout, group }
   }
 
@@ -361,6 +362,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
   bodyOfArt(null)
   const avatarArt = gameArt && cornered(gameArt) ? ownArt(gameArt) : gameArt || voxelLib
   if (world.defs.has('avatar') || true) drawn.push(['avatar', avatarArt])
+  const artSees = typeof gameArt?.shader === 'string' && /\bcamera\s*\.\s*thing\b/.test(gameArt.shader)
   const parts = new Map() // file -> part
   const stubbed = new Set() // names no file or library defines, given a zero
   const swapped = new Set() // the porter's own functions the game's library stands in for
@@ -369,7 +371,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     const isStd = !mod.attributes || mod.attributes === LIB_ATTRS || JSON.stringify(mod.attributes) === JSON.stringify(LIB_ATTRS)
     const vertexCount = typeof mod.vertexCount === 'number' && typeof mod.mesh !== 'function' ? mod.vertexCount : 0
     const layout = vertexCount ? [] : isStd ? STD_LAYOUT : Object.entries(mod.attributes).map(([n, f]) => ({ name: unreserved(n), format: f }))
-    const composed = composeModule({ shaderText, pool, layout, vertexCount }), vars = composed.vars
+    const composed = composeModule({ shaderText, pool, layout, vertexCount, placed: !!mod.placed }), vars = composed.vars
     // a slope (dpdx) asked for under an 'if' is allowed, as the game's own compiler allowed it
     const code = 'diagnostic(off, derivative_uniformity);\n' + composed.code
     const module = device.createShaderModule({ code })
@@ -441,7 +443,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     if (vertexCount) layout.forEach((a, i) => attrs.push({ shaderLocation: i + 1, offset: 0, format: wide(a.format) }))
     const pipeline = await device.createRenderPipelineAsync({
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout0, g1.layout] }),
-      vertex: { module, entryPoint: 'vs_', buffers: [{ arrayStride: vertexCount ? 0 : isStd ? STRIDE * 4 : pk.stride, attributes: attrs }, { arrayStride: 8, stepMode: 'instance', attributes: [{ shaderLocation: 15, offset: 0, format: 'uint32x2' }] }] },
+      vertex: { module, entryPoint: 'vs_', buffers: [{ arrayStride: vertexCount ? 0 : isStd ? STRIDE * 4 : pk.stride, attributes: attrs }, { arrayStride: 8, stepMode: 'instance', attributes: [{ shaderLocation: 15, offset: 0, format: 'uint32x2' }] }, ...(mod.placed ? [{ arrayStride: 48, stepMode: 'instance', attributes: [12, 13, 14].map((l, i) => ({ shaderLocation: l, offset: i * 16, format: 'float32x4' })) }] : [])] },
       fragment: { module, entryPoint: 'fs_', targets: [{ format: HDR, ...(blend ? { blend } : {}) }] },
       primitive: { topology: P.topology || 'triangle-list', cullMode: P.cullMode || 'none' },
       depthStencil: { format: 'depth24plus', depthWriteEnabled: P.depthWriteEnabled ?? !blend, depthCompare: P.depthCompare || 'less' },
@@ -467,11 +469,37 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
   // land, drawn with the lib/mesh material
   const land = mods.get('land/ground')
   let landPart = null
-  const landReady = land?.column ? makePipeline('land/ground', { attributes: LIB_ATTRS }, fixText(LAND_SHADER), false).then((p) => (landPart = p)).catch((e) => report('land/ground', e.message)) : null
+  // a land of three dimensions, or one with a paint of its own, is drawn by ./land.js; the plain columns as below
+  const land3 = gameLand && gameLand.mod === land && (!gameLand.plain || (typeof land.shader === 'string' && gameLand.smooth)) ? createLandDrawing({ device, land: gameLand }) : null
+  const landOwn = land3 ? landText(land, gameLand.names, (n) => surfaceNames.indexOf(n)) : null
+  if (landOwn) addPool(fixText(landOwn.shared))
+  const land3Ready = land3 ? makePipeline('land/ground', { attributes: LIB_ATTRS }, fixText(srcOf({ shader: landOwn.text })), false).catch((e) => { report('land/ground', 'shader: ' + e.message.slice(0, 400)); return makePipeline('land/ground', { attributes: LIB_ATTRS }, fixText(landText({ ...land, shader: '' }, gameLand.names).text), true) }).then((p) => (landPart = p)).catch((e) => report('land/ground', e.message)) : null
+  const landReady = land3 ? land3Ready : land?.column ? makePipeline('land/ground', { attributes: LIB_ATTRS }, fixText(LAND_SHADER), false).then((p) => (landPart = p)).catch((e) => report('land/ground', e.message)) : null
+
+  // what stands on the land: geometry/scatter.js, each layer's meshes made once
+  let scatterPart = null, scattered = null
+  const growing = mods.get('geometry/scatter')?.scatter
+  const scatterReady = growing && typeof growing === 'object' && gameLand ? (addPool(scatterText(gameLand.names.length ? null : land?.dye, 0.35)), makePipeline)('geometry/scatter', { attributes: LIB_ATTRS, placed: true }, fixText(scatterText(gameLand.names.length ? null : land?.dye, 0.35)), false).then((p) => {
+    const layers = []
+    for (const [name, spec] of Object.entries(growing)) {
+      const meshes = []
+      for (const f of Array.isArray(spec?.mesh) && typeof spec.mesh[0] !== 'string' ? spec.mesh : [spec?.mesh]) {
+        if (typeof f !== 'function') continue
+        try {
+          const a = buildMesh((m) => f(m.builder, 0), undefined, 0)?.std
+          if (!a) continue
+          let reach = 0.02; for (let i = 0; i < a.length; i += STRIDE) reach = Math.max(reach, Math.abs(a[i]), Math.abs(a[i + 1]), Math.abs(a[i + 2]))
+          meshes.push({ ...upload(a), count: a.length / STRIDE, reach })
+        } catch (e) { report('geometry/scatter', name + ': ' + e.message) }
+      }
+      if (meshes.length) layers.push({ name, spec, meshes })
+    }
+    if (layers.length) { scatterPart = p; scattered = createScatter({ device, layers, hides: (space, x, y, z) => { const h = raycast([space, x, y + 2.5, z], [0, -1, 0], 2.6); return !!h?.thing } }) }
+  }).catch((e) => report('geometry/scatter', e.message)) : null
 
   // sky and post: fullscreen passes made from the game's fn sky, fn post and fn tonemap
   const hasFn = (n) => pool.get(n)?.kind === 'fn'
-  async function fullscreen(body, target, extraGroup) {
+  async function fullscreen(body, target, extraGroup, plain) {
     const VI = 'struct VertexInput { at: vec3f }\nstruct VertexOutput { at: vec3f, normal: vec3f, thing: Thing, pixel: vec4f, frontFacing: bool, instanceIndex: u32 }'
     const vsText = `@vertex fn vs_(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(fullscreen(i).xy, 1., 1.); }`
     const deps = closure(body + vsText, pool)
@@ -489,7 +517,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
       vertex: { module, entryPoint: 'vs_' },
       fragment: { module, entryPoint: 'fs_', targets: [{ format: target }] },
       primitive: { topology: 'triangle-list' },
-      ...(extraGroup ? {} : { depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' } }),
+      ...(extraGroup || plain ? {} : { depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' } }),
     })
     return { pipeline, group1: g1.group, g2l }
   }
@@ -512,6 +540,40 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     fullscreen(skyBody, HDR, false).then((p) => (skyPart = p)).catch((e) => report('sky', e.message.slice(0, 300))),
     fullscreen(postBody, format, true).then((p) => (postPart = p)).catch((e) => report('post', e.message.slice(0, 300))),
   ])
+
+  // the sky's light, gathered: six ways, each the light of the half of the sky it faces
+  const skyFrom = hasFn('environment') ? 'environment' : hasFn('sky') ? 'sky' : null
+  let gather = null
+  if (skyFrom) {
+    const g = { every: 0, busy: false, tex: device.createTexture({ size: [6, 1], format: HDR, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }), buf: device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }) }
+    fullscreen(`@fragment fn fs_(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  let i = u32(p.x); let s = select(-1., 1., i % 2u == 0u);
+  let n = select(select(vec3f(0., 0., s), vec3f(0., s, 0.), i < 4u), vec3f(s, 0., 0.), i < 2u);
+  let u = select(vec3f(1., 0., 0.), vec3f(0., 1., 0.), i < 2u); let v = cross(n, u);
+  var sum = vec3f(0.);
+  for (var k = 0u; k < 96u; k++) {
+    let r2 = (f32(k) + .5) / 96.; let a = f32(k) * 2.399963; let r = sqrt(r2);
+    let d = u * (r * cos(a)) + v * (r * sin(a)) + n * sqrt(1. - r2);
+    sum += clamp(${skyFrom}(d), vec3f(0.), vec3f(4.));
+  }
+  return vec4f(sum / 96., 1.);
+}`, HDR, false, true).then((p) => { g.part = p; gather = g }).catch((e) => report('sky light', e.message.slice(0, 300)))
+  }
+  const half = (h) => { const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, f = h & 1023; return s * (e === 0 ? f * 2 ** -24 : e === 31 ? 65504 : (1 + f / 1024) * 2 ** (e - 15)) }
+  function gatherSky(encd) {
+    if (!gather || gather.busy || gather.every-- > 0) return
+    gather.busy = true; gather.every = 45
+    const pass = encd.beginRenderPass({ colorAttachments: [{ view: gather.tex.createView(), loadOp: 'clear', storeOp: 'store' }] })
+    pass.setPipeline(gather.part.pipeline); pass.setBindGroup(0, bind0); pass.setBindGroup(1, gather.part.group1); pass.draw(3); pass.end()
+    encd.copyTextureToBuffer({ texture: gather.tex }, { buffer: gather.buf, bytesPerRow: 256 }, [6, 1])
+    return () => gather.buf.mapAsync(GPUMapMode.READ).then(() => {
+      const h = new Uint16Array(gather.buf.getMappedRange()), f = new Float32Array(24)
+      for (let i = 0; i < 24; i++) f[i] = half(h[i])
+      for (let i = 0; i < 6; i++) f[i * 4 + 3] = 1
+      gather.buf.unmap(); gather.busy = false
+      device.queue.writeBuffer(lampBuf, 130 * 16, f); stats.sky = [...f].map((x) => +x.toFixed(3))
+    }).catch(() => {})
+  }
 
   // ---- meshes, cached by the property values each mesh() read ---------------------------------------
   const meshes = new Map(), readsOf = new Map(), failed = new Set()
@@ -756,6 +818,16 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     slotData[slot * slotSize + 20] = boneN / 4
     boneN += BONE_FLOATS
   }
+  // a skeleton of the game's own, once a picture for each thing that has one
+  function addRig(t, slot) {
+    if (slotData[slot * slotSize + 20] >= 0) return
+    const R = rigOfThing(t), n = R && t.at ? rigFloats(R) : 0
+    if (!n) return
+    while (boneN + n > boneData.length) { const b = new Float32Array(boneData.length * 2); b.set(boneData); boneData = b }
+    bonesOfRig(t, R, time.now, boneData, boneN)
+    slotData[slot * slotSize + 20] = boneN / 4
+    boneN += n
+  }
   const players = new Map()
   function playerNum(p) { if (p == null) return 0; if (typeof p === 'number') return p; let n = players.get(p); if (n === undefined) players.set(p, (n = players.size + 1)); return n }
 
@@ -787,7 +859,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
       lamps.push([t.at[1], t.at[2], t.at[3], L.range ?? 10, c[0] * k, c[1] * k, c[2] * k, 0])
       if (lamps.length >= 64) break
     }
-    device.queue.writeBuffer(lampBuf, 0, new Float32Array(lamps.flat().concat([0, 0, 0, 0, 0, 0, 0, 0])))
+    device.queue.writeBuffer(lampBuf, 0, new Float32Array(lamps.flat().concat([0, 0, 0, 0, 0, 0, 0, 0]).slice(0, 520)))
     return { sun, lamps: lamps.length }
   }
 
@@ -873,6 +945,9 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     const fw = [-R[2], -R[6], -R[10]], rt = [R[0], R[4], R[8]], upv = [R[1], R[5], R[9]], ty = Math.tan(fov / 2), tx = ty * (w / h)
     const sides = [[rt, tx], [rt.map((x) => -x), tx], [upv, ty], [upv.map((x) => -x), ty]].map(([d, k]) => { const l = Math.hypot(1, k); return d.map((x, i) => (x - fw[i] * k) / l) })
     const later = []
+    // a player's own person is not drawn to an eye that stands in it (first person); a game's own art that asks
+    // about the eye itself settles that itself
+    const within = (t, p) => { const a = t.at, z = t.size; return a && typeof a[0] !== 'object' && z && Math.hypot(p[0] - a[1], p[2] - a[3]) < Math.max(z[0], z[2]) * 0.6 && Math.abs(p[1] - a[2]) < z[1] * 0.55 }
     const unseen = (t) => {
       const a = t.at
       if (!a || typeof a[0] === 'object' || typeof a[1] !== 'number') return false
@@ -908,6 +983,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
         if (a && (typeof a[0] === 'object' ? spaceOf(t) : a[0]) !== space) continue
         const n = instancesOf(mod, t)
         if (!n) continue
+        if (name === 'avatar' && !artSees && me && t.player === me && within(t, at)) continue
         if (name === 'avatar' && unseen(t)) { later.push([name, mod, t, part]); continue }
         let m
         if (part.vertexCount) m = { count: part.vertexCount, buf: null }
@@ -916,6 +992,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
           if (lod < 0) continue
           m = meshFor(name, mod, t, part, lod); if (!m) continue; if (m.who) addBones(t, rigOf(t), slotOf.get(t.__raw || t))
         }
+        if (RIGS.size && !m.who) addRig(t, slotOf.get(t.__raw || t))
         let g = groups.get(m)
         if (!g) groups.set(m, (g = []))
         g.push([t, n])
@@ -930,7 +1007,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     // (who is out of sight is made ready meanwhile, one a frame, so none waits to be made as they come into it)
     builtNow = 0
     for (const [name, mod, t, part] of later) { if (builtNow) break; meshFor(name, mod, t, part) }
-    if (landPart && land?.column) {
+    if (landPart && land3) for (const m of land3.gather(space, at, sides, fw)) { const first = inst.n / 2; pushInst(0xffffffff, 0); opaque.push([landPart, m, first, 1]) }
+    else if (landPart && land?.column) {
       const cx = Math.floor(at[0] / CH), cz = Math.floor(at[2] / CH), RR = 6
       for (let i = -RR; i <= RR; i++) for (let j = -RR; j <= RR; j++) {
         const m = landChunk(space, cx + i, cz + j)
@@ -940,6 +1018,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
         opaque.push([landPart, m, first, 1])
       }
     }
+    if (scattered) for (const [m, places, n] of scattered.gather(space, at, sides, fw, Math.min(1, detail))) { const first = inst.n / 2; for (let i = 0; i < n; i++) pushInst(0xffffffff, i); opaque.push([scatterPart, m, first, n, places]) }
     if (worn.length) placeWorn()
     if (/[?&]gpudebug\b/.test(globalThis.location?.search || '')) stats.wearers = [...new Set(worn.map(([t]) => t.deckkit?.wearer).filter(Boolean))].map((w) => { const o = slotOf.get(w.__raw || w); return { slot: o, base: slotData[o * slotSize + 20], player: !!w.player, at: [w.at[1], w.at[3]].map((x) => +(+x).toFixed(1)) } }); stats.bones = worn.length ? (() => { const par = worn[0][2]; const b = slotData[slotOf.get(par.__raw || par) * slotSize + 20]; return b >= 0 ? Array.from({ length: 18 }, (_, i) => Array.from(boneData.slice(b * 4 + i * 8, b * 4 + i * 8 + 8)).map((x) => +x.toFixed(2))) : b })() : null; stats.worn = worn.filter(([, , par]) => par.player).slice(0, 14).map(([t, o, par]) => { const p = slotOf.get(par.__raw || par) * slotSize; return { bone: t.bone, part: t.deckkit?.part, base: slotData[p + 20], parent: [slotData[p + 1], slotData[p + 2], slotData[p + 3]].map((x) => +x.toFixed(2)), at: [slotData[o + 1], slotData[o + 2], slotData[o + 3]].map((x) => +x.toFixed(2)), rot: [slotData[o + 7], slotData[o + 8], slotData[o + 9]].map((x) => +x.toFixed(2)) } })
     uploadThings()
@@ -954,11 +1033,12 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     })
     pass.setBindGroup(0, bind0)
     let cur = null
-    for (const [part, m, first, n] of [...opaque, ...blended]) {
+    for (const [part, m, first, n, places] of [...opaque, ...blended]) {
       if (cur !== part) { pass.setPipeline(part.pipeline); pass.setBindGroup(1, part.group1); cur = part }
       pass.setVertexBuffer(0, m.buf || zeroBuf)
+      if (places) { pass.setVertexBuffer(1, instBuf, first * 8, n * 8); pass.setVertexBuffer(2, places); pass.draw(m.count, n); continue }
       pass.setVertexBuffer(1, instBuf)
-      pass.draw(m.count, n, 0, first)
+      if (m.index) { pass.setIndexBuffer(m.index, m.indexFormat); pass.drawIndexed(m.count, n, 0, 0, first) } else pass.draw(m.count, n, 0, first)
     }
     if (skyPart) { pass.setPipeline(skyPart.pipeline); pass.setBindGroup(1, skyPart.group1); pass.draw(3) }
     pass.end()
@@ -967,11 +1047,13 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
       const p2 = encd.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }] })
       p2.setPipeline(postPart.pipeline); p2.setBindGroup(0, bind0); p2.setBindGroup(1, postPart.group1); p2.setBindGroup(2, hdrGroup); p2.draw(3); p2.end()
     }
+    const skyRead = gatherSky(encd)
     device.queue.submit([encd.finish()])
-    Object.assign(stats, { things, meshes: meshes.size, draws: opaque.length + blended.length, space, parts: [...parts.values()].filter(Boolean).length, fallbacks: [...parts.values()].filter((p) => p?.fallback).length, problems: problems.length, stubbed: [...stubbed] })
+    skyRead?.()
+    Object.assign(stats, { land: land3 ? [land3.count, land3.waiting] : 0, things, meshes: meshes.size, draws: opaque.length + blended.length, space, parts: [...parts.values()].filter(Boolean).length, fallbacks: [...parts.values()].filter((p) => p?.fallback).length, problems: problems.length, stubbed: [...stubbed] })
   }
   const zeroBuf = device.createBuffer({ size: 256, usage: GPUBufferUsage.VERTEX })
-  await Promise.all([ready, landReady, fsReady])
+  await Promise.all([ready, landReady, scatterReady, fsReady])
   // (for looking into: what meshes are kept, by key, and how many corners each)
   const kept = () => [...meshes].map(([k, m]) => [k.slice(0, 300), m ? m.count : 0])
   const solidBytes = () => { let n = 0; for (const a of solidTris.values()) n += a?.byteLength || 0; return n }
@@ -1005,7 +1087,7 @@ function viewProj(at, rot, fov, aspect) {
   const rx = [R[0], R[4], R[8]], uy = [R[1], R[5], R[9]], bz = [R[2], R[6], R[10]]
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
   const V = [rx[0], rx[1], rx[2], -dot(rx, at), uy[0], uy[1], uy[2], -dot(uy, at), bz[0], bz[1], bz[2], -dot(bz, at), 0, 0, 0, 1]
-  const near = 0.05, far = 3000, f = 1 / Math.tan(fov / 2)
+  const near = 0.05, far = 9000, f = 1 / Math.tan(fov / 2)
   const P = [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, far / (near - far), (near * far) / (near - far), 0, 0, -1, 0]
   const M = mul4(P, V)
   return { vp: colMajor(M), inv: colMajor(invert4(M)), R }

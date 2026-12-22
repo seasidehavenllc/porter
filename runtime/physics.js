@@ -4,12 +4,47 @@
 //   a body's size is its thing's size; its pose is the thing's at and rotation (euler YXZ).
 import RAPIER_MOD from '@dimforge/rapier3d-compat'
 import { having, world as W } from './things.js'
+import { useLand, N as CELLS } from './land.js'
 
 const RAPIER = RAPIER_MOD.default || RAPIER_MOD
 export const GRAVITY = 9.81
 let ready = false
 let land = null // a game's land/ground.js: column(x, z, space) -> the ground's height there
-export function setLand(mod) { land = mod && typeof mod.column === 'function' ? mod : null }
+let deep = null // the same land asked in three dimensions (./land.js); for a plain one the columns below serve
+export function setLand(mod) {
+  land = mod && typeof mod.column === 'function' ? mod : null
+  deep = useLand(mod)
+  deep?.onChange((space, lo, hi) => { // a dig or a build: the pieces it touches are made again when next stood on
+    const p = places.get(space)
+    if (!p?.pieces) return
+    const M = CELLS * deep.cell
+    for (let x = Math.floor(lo[0] / M); x <= Math.floor(hi[0] / M); x++) for (let y = Math.floor(lo[1] / M); y <= Math.floor(hi[1] / M); y++) for (let z = Math.floor(lo[2] / M); z <= Math.floor(hi[2] / M); z++) {
+      const k = x + ',' + y + ',' + z, c = p.pieces.get(k)
+      if (c === undefined) continue
+      if (c.collider) { p.ground.delete(c.collider.handle); p.world.removeCollider(c.collider, true) }
+      p.pieces.delete(k)
+    }
+  })
+}
+const solidLand = () => deep && !deep.plain
+// Land of three dimensions as colliders: its skin, a piece at a time, where a body is; a piece no one has been
+// near for a while is let go.
+function landUnder(p, x, y, z, r) {
+  const M = CELLS * deep.cell
+  for (let i = Math.floor((x - r) / M); i <= Math.floor((x + r) / M); i++) for (let j = Math.floor((y - r) / M); j <= Math.floor((y + r) / M); j++) for (let k = Math.floor((z - r) / M); k <= Math.floor((z + r) / M); k++) {
+    const key = i + ',' + j + ',' + k
+    let c = p.pieces.get(key)
+    if (!c) {
+      c = { collider: null, used: frame }
+      try {
+        const m = deep.mesh(p.space, i * M, j * M, k * M, deep.cell, 0)
+        if (m) { const d = RAPIER.ColliderDesc.trimesh(new Float32Array(m.at), new Uint32Array(m.index), RAPIER.TriMeshFlags?.FIX_INTERNAL_EDGES); c.collider = p.world.createCollider(d); p.ground.add(c.collider.handle) }
+      } catch (e) { if (!landUnder.told) { landUnder.told = true; console.warn('porter: land: ' + (e?.message || e)) } }
+      p.pieces.set(key, c)
+    }
+    c.used = frame
+  }
+}
 // The land as colliders: the flat floor under everything one slab at the lowest column's top, and
 // 1 m cubes only where columns stand above it (only their faces: a column's cubes go down to its lowest
 // neighbour). Out to LAND_HALF m each way: past it the hills are out of reach. A phone holds this for
@@ -72,6 +107,12 @@ function place(space) {
 // The land of a place is made when something there first needs it: a thing that walks or falls, or a
 // ray. The places a match never visits hold none.
 function withLand(p) {
+  if (solidLand()) {
+    if (p.pieces) return p
+    if (p.ground) for (const h of p.ground) { const c = p.world.getCollider(h); if (c) p.world.removeCollider(c, true) }
+    p.ground = new Set(); p.pieces = new Map()
+    return p
+  }
   if (p.ground) return p
   const made = land ? landColliders(p.world, p.space) : [p.world.createCollider(RAPIER.ColliderDesc.cuboid(2000, 0.5, 2000).setTranslation(0, -0.5, 0))]
   p.ground = new Set(made.map((c) => c.handle))
@@ -138,7 +179,15 @@ export function syncBodies() {
       const body = p.world.createRigidBody(desc)
       const v = t.velocity
       if (v && !spec.fixed && !spec.kinematic) body.setLinvel({ x: v.x, y: v.y, z: v.z }, true)
-      const collider = p.world.createCollider(shapeDesc(spec, s).setCollisionGroups(groups(spec)), body)
+      const cd = shapeDesc(spec, s).setCollisionGroups(groups(spec))
+      // what a game says of its stuff; what it does not say stays as it was
+      if (spec.mass > 0) cd.setMass(Number(spec.mass))
+      if (spec.friction >= 0) cd.setFriction(Number(spec.friction))
+      if (spec.restitution >= 0) cd.setRestitution(Number(spec.restitution))
+      if (spec.linearDamping >= 0) body.setLinearDamping(Number(spec.linearDamping))
+      if (spec.angularDamping >= 0) body.setAngularDamping(Number(spec.angularDamping))
+      const collider = p.world.createCollider(cd, body)
+      if (spec.asleep) body.sleep()
       p.handles.set(collider.handle, t)
       rec = { space: a.space, body, collider, shapeKey, dynamic: !spec.fixed && !spec.kinematic && t['motion/move'] === undefined }
       bodies.set(t, rec)
@@ -215,7 +264,14 @@ function syncSolids() {
 export function stepPhysics(dt) {
   frame++
   syncBodies()
+  if (solidLand()) {
+    for (const [t, rec] of bodies) if (rec.dynamic && !rec.body.isSleeping()) { const p = withLand(place(rec.space)), s = t.size; landUnder(p, t.at[1], t.at[2], t.at[3], (s ? Math.hypot(s[0], s[1], s[2]) / 2 : 1) + 1) }
+    if (frame % 300 === 0) for (const p of places.values()) if (p.pieces) for (const [k, c] of p.pieces) if (frame - c.used > 600) { if (c.collider) { p.ground.delete(c.collider.handle); p.world.removeCollider(c.collider, true) } p.pieces.delete(k) }
+  }
+  syncJoints()
+  if (telling) for (const rec of bodies.values()) if (rec.dynamic) { const v = rec.body.linvel(); (rec.was ||= [0, 0, 0]).splice(0, 3, v.x, v.y, v.z) }
   for (const p of places.values()) { p.world.timestep = dt; p.world.step() }
+  if (telling) tell()
   for (const [t, rec] of bodies) {
     if (!rec.dynamic) continue
     const p = rec.body.translation(), q = rec.body.rotation(), v = rec.body.linvel()
@@ -234,6 +290,84 @@ export function stepPhysics(dt) {
   }
 }
 
+// ---- lib/physics: what touched what, pushes, joints
+let telling = false
+export const contacts = [], broken = [], ground = { friction: 0.5 }
+export function wantContacts() { telling = true }
+const STILL = [0, 0, 0]
+const by = new Map()
+function tell() {
+  contacts.length = 0; broken.length = 0
+  by.clear()
+  for (const [t, rec] of bodies) by.set(rec.space + '/' + rec.collider.handle, rec)
+  for (const [t, rec] of bodies) {
+    if (!rec.dynamic || rec.body.isSleeping()) continue
+    const p = places.get(rec.space), was = rec.touch, now = (rec.touch = new Set())
+    p.world.contactPairsWith(rec.collider, (other) => {
+      const o = by.get(rec.space + '/' + other.handle)
+      if (o?.dynamic && o.collider.handle < rec.collider.handle && !o.body.isSleeping()) return // the other tells it
+      p.world.contactPair(rec.collider, other, (m, flipped) => {
+        if (!m.numSolverContacts() && !m.numContacts()) return
+        now.add(other.handle)
+        if (was?.has(other.handle)) return
+        const at = m.numSolverContacts() ? m.solverContactPoint(0) : rec.body.translation(), n = m.normal(), s = flipped ? 1 : -1 // from a to b
+        let impulse = 0
+        for (let i = 0; i < m.numContacts(); i++) impulse += m.contactImpulse(i) || 0
+        const va = o?.was || STILL, vb = rec.was || STILL
+        contacts.push({ a: p.handles.get(other.handle) || null, b: t, x: at.x, y: at.y, z: at.z, nx: n.x * s, ny: n.y * s, nz: n.z * s, impulse, speed: Math.abs((vb[0] - va[0]) * n.x + (vb[1] - va[1]) * n.y + (vb[2] - va[2]) * n.z) })
+      })
+    })
+  }
+}
+const recOf = (t) => { if (!t) return undefined; let r = bodies.get(t); if (!r) { syncBodies(); r = bodies.get(t) } return r }
+const P3 = (v) => (v.length > 3 ? { x: v[1], y: v[2], z: v[3] } : { x: v[0], y: v[1], z: v[2] })
+export function applyImpulse(t, push, at) {
+  const r = recOf(t)
+  if (!r?.dynamic) return
+  const v = { x: Number(push[0]) || 0, y: Number(push[1]) || 0, z: Number(push[2]) || 0 }
+  if (at) r.body.applyImpulseAtPoint(v, P3(at), true); else r.body.applyImpulse(v, true)
+  if (t.velocity) { const l = r.body.linvel(), w = t.__raw.__v.velocity; t.velocity[0] = l.x; t.velocity[1] = l.y; t.velocity[2] = l.z; void w }
+}
+export function velocityAt(t, at, out = [0, 0, 0]) {
+  const r = recOf(t)
+  if (!r) { const v = t?.velocity; for (let i = 0; i < 3; i++) out[i] = v ? v[i] : 0; return out }
+  const v = r.body.linvel(), w = r.body.angvel(), c = r.body.translation(), p = at ? P3(at) : c, d = [p.x - c.x, p.y - c.y, p.z - c.z]
+  out[0] = v.x + w.y * d[2] - w.z * d[1]; out[1] = v.y + w.z * d[0] - w.x * d[2]; out[2] = v.z + w.x * d[1] - w.y * d[0]
+  return out
+}
+// breaking a thing into pieces of its own shape is not made yet: it stays whole
+export function shatter() { return [] }
+
+const joints = new Map() // thing with physics/joint -> { space, joint, key, a, b }
+function syncJoints() {
+  let any = false
+  for (const t of having('physics/joint', 'at')) {
+    any = true
+    const j = t['physics/joint'], A = j.a?.__alive ? j.a : null, B = j.b?.__alive ? j.b : null
+    const ra = A && bodies.get(A), rb = B && bodies.get(B), key = [j.kind, j.min, j.max, j.speed, j.force, j.stiffness, j.damping, ra?.body.handle, rb?.body.handle].join('/')
+    const had = joints.get(t)
+    if (had) { had.seen = frame; if (had.key === key) continue; drop(t, had) }
+    if (!ra && !rb) continue
+    const p = place(t.at.space), at = { x: t.at[1], y: t.at[2], z: t.at[3] }
+    const still = () => (p.still ||= p.world.createRigidBody(RAPIER.RigidBodyDesc.fixed()))
+    const b1 = ra?.body || still(), b2 = rb?.body || still(), l1 = into(b1, at), l2 = into(b2, at), k = j.kind || 'ball'
+    const ax = j.axis ? { x: j.axis[0] ?? j.axis.x ?? 0, y: j.axis[1] ?? j.axis.y ?? 0, z: j.axis[2] ?? j.axis.z ?? 0 } : { x: 0, y: 1, z: 0 }, J = RAPIER.JointData
+    let d
+    if (k === 'hinge' || k === 'wheel') d = J.revolute(l1, l2, ax)
+    else if (k === 'slider') d = J.prismatic(l1, l2, ax)
+    else if (k === 'fixed') { const q1 = b1.rotation(), q2 = b2.rotation(); d = J.fixed(l1, { x: -q1.x, y: -q1.y, z: -q1.z, w: q1.w }, l2, { x: -q2.x, y: -q2.y, z: -q2.z, w: q2.w }) }
+    else if (k === 'rope' || k === 'spring') { const c1 = b1.translation(), c2 = b2.translation(), long = Number(j.max) || Math.hypot(c1.x - c2.x, c1.y - c2.y, c1.z - c2.z); d = k === 'rope' ? J.rope(long, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }) : J.spring(long, Number(j.stiffness) || 50, Number(j.damping) || 2, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }) }
+    else d = J.spherical(l1, l2)
+    const joint = p.world.createImpulseJoint(d, b1, b2, true)
+    if ((k === 'hinge' || k === 'slider') && (j.min !== undefined || j.max !== undefined)) joint.setLimits?.(Number(j.min ?? -1e6), Number(j.max ?? 1e6))
+    if (j.speed !== undefined && joint.configureMotorVelocity) joint.configureMotorVelocity(Number(j.speed), Number(j.force) || 10)
+    joints.set(t, { space: p.space, joint, key, seen: frame })
+  }
+  if (any || joints.size) for (const [t, r] of joints) if (r.seen !== frame || !t.__alive) drop(t, r)
+}
+function drop(t, r) { const p = places.get(r.space); if (p?.world.impulseJoints.contains(r.joint.handle)) p.world.removeImpulseJoint(r.joint, true); joints.delete(t) }
+function into(body, p) { const c = body.translation(), q = body.rotation(), v = [p.x - c.x, p.y - c.y, p.z - c.z], x = -q.x, y = -q.y, z = -q.z, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]); return { x: v[0] + q.w * tx + y * tz - z * ty, y: v[1] + q.w * ty + z * tx - x * tz, z: v[2] + q.w * tz + x * ty - y * tx } }
+
 // lib/motion/move's mover: the thing goes at (x, z) m/s and vy m/s up, over what stops it.
 // at.y is its middle, half its height over its floor.
 export function moveThing(t, dt) {
@@ -247,13 +381,18 @@ export function moveThing(t, dt) {
   const want = { x: (m.x || 0) * dt, y: (m.vy + (m.y || 0)) * dt, z: (m.z || 0) * dt }
   if (!rec) {
     // No body: it goes where it wants over flat ground.
-    a[1] += want.x; a[3] += want.z; a[2] = Math.max(s.y / 2, a.y + want.y)
-    const ground = a.y <= s.y / 2 + 1e-4
+    a[1] += want.x; a[3] += want.z
+    // (the land's height here when it is one with hills and hollows; else the flat at nought)
+    let floor = 0
+    if (solidLand()) { const feet = a.y - s.y / 2, under = deep.depth(a.space, a.x, feet + 0.3, a.z, 8); floor = under > 0 ? feet + 0.3 + Math.min(under, 1) : feet + want.y < feet + 0.3 + under ? feet + 0.3 + under : -Infinity }
+    a[2] = Math.max(floor + s.y / 2, a.y + want.y)
+    const ground = a.y <= floor + s.y / 2 + 1e-4
     if (ground && m.vy < 0) m.vy = 0
     m.airborne = !ground; m.stands = ground
     return
   }
   const p = withLand(place(rec.space))
+  if (p.pieces) landUnder(p, a.x, a.y, a.z, s.y / 2 + 1)
   const step = m.step > 0 ? m.step : s.y / 4
   p.controller.enableAutostep(step, Math.max(0.05, (t.size?.x || 0.6) / 4), false)
   p.controller.computeColliderMovement(rec.collider, want, undefined, undefined, (c) => c.handle !== rec.collider.handle)
@@ -279,18 +418,20 @@ export function raycast(from, dir, far = 1000, skip) {
   const d = { x: dir[0] / len, y: dir[1] / len, z: dir[2] / len }
   const ray = new RAPIER.Ray({ x, y, z }, d)
   const hit = p.world.castRayAndGetNormal(ray, far, true, undefined, undefined, undefined, undefined, (c) => {
-    if (p.ground.has(c.handle)) return true
+    if (p.ground.has(c.handle)) return !p.pieces
     const t = p.handles.get(c.handle)
     if (!t) return true
     if (t.passable === true && t['physics/body'] === undefined) return false
     return !(skip && skip(t))
   })
+  // land of three dimensions is asked itself, however far: its colliders stand only where bodies are
+  if (p.pieces) { const g = deep.ray(space, x, y, z, d.x, d.y, d.z, hit ? hit.timeOfImpact ?? hit.toi : far); if (g) return { thing: null, ...g } }
   if (!hit) return null
   const dist = hit.timeOfImpact ?? hit.toi
   return { thing: p.handles.get(hit.collider.handle) || null, x: x + d.x * dist, y: y + d.y * dist, z: z + d.z * dist, distance: dist, nx: hit.normal.x, ny: hit.normal.y, nz: hit.normal.z }
 }
 
 export function physicsStats() { let n = 0; for (const p of places.values()) n += p.world.colliders.len(); return { places: places.size, lands: [...places.values()].filter((p) => p.ground).map((p) => p.space), bodies: bodies.size, solids: solids.size, colliders: n } }
-export function resetPhysics() { for (const p of places.values()) p.world.free(); places.clear(); bodies.clear(); solids.clear() }
+export function resetPhysics() { for (const p of places.values()) p.world.free(); places.clear(); bodies.clear(); solids.clear(); joints.clear(); contacts.length = 0 }
 // for looking into: each drawn solid, what it is and where its box is
 export function solidList() { const o = []; for (const [t, r] of solids) { const k = Object.keys(t).filter((n) => !n.startsWith('__') && n !== 'at' && n !== 'size' && n !== 'rotation'); o.push({ id: t.__id, kinds: k.slice(0, 8).join(','), key: String(r.key).slice(0, 60), box: !!r.box, space: r.space, at: [t.at.x, t.at.y, t.at.z].map((v) => +v.toFixed(2)), size: [r.sx, r.sy, r.sz].map((v) => +(+v).toFixed(2)) }) } return o }

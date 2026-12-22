@@ -138,6 +138,8 @@ function makeToucher(thing, name) { return { touch() { thing.__v[name] = ++world
 // A property object reports writes, so changed() can see them.
 function watch(obj, thing, name) {
   return new Proxy(obj, {
+    // (what an avatar wears over its own is a list from the start, so a game can put one garment in its place)
+    get(o, k) { if (k === 'wears' && name === 'avatar' && o.wears === undefined) o.wears = []; return o[k] },
     set(o, k, v) {
       const def = world.defs.get(name)
       const type = def?.schema && typeof def.schema === 'object' ? def.schema[k] : undefined
@@ -431,4 +433,9 @@ export function* intersecting(cap, ...names) {
     for (let i = 0; i < 24; i++) { const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3; if (d2(m1) <= d2(m2)) hi = m2; else lo = m1 }
     if (Math.min(d2((lo + hi) / 2), d2(0), d2(1)) <= r * r) yield t
   }
+}
+
+// what a write like `t.shape.box = v` becomes (puts.js)
+export function putIn(on, folder, name) {
+  return { set v(x) { if (on?.__raw && on[folder] === undefined) on[folder + '/' + name] = x; else on[folder][name] = x } }
 }

@@ -33,7 +33,14 @@ export function gameFiles(root) {
 export async function boot(root, { seconds = 10, dt = 1 / 60, quiet = false, input = createInputState(), script, onLoaded, store, keepWorld, me, jobs, onError } = {}) {
   root = path.resolve(root)
   // No screen: canvases that draw nothing.
-  if (!globalThis.OffscreenCanvas) globalThis.OffscreenCanvas = class { constructor(w, h) { this.width = w; this.height = h } getContext() { return new Proxy({}, { get: (o, k) => (k in o ? o[k] : () => ({ data: new Uint8ClampedArray(4) })), set: (o, k, v) => ((o[k] = v), true) }) } }
+  if (!globalThis.OffscreenCanvas) globalThis.OffscreenCanvas = class { constructor(w, h) { this.width = w; this.height = h } getContext() { return new Proxy({}, { get: (o, k) => (k in o ? o[k] : () => ({ data: new Uint8ClampedArray(4), width: 0, addColorStop() {}, setTransform() {} })), set: (o, k, v) => ((o[k] = v), true) }) } }
+  // No sound either: an audio context whose every node is one that does nothing.
+  if (!globalThis.AudioContext) {
+    const param = () => new Proxy({ value: 0 }, { get: (o, k) => (k in o ? o[k] : typeof k === 'string' ? () => param() : undefined), set: (o, k, v) => ((o[k] = v), true) })
+    const node = (own = {}) => new Proxy(own, { get: (o, k) => (k in o ? o[k] : typeof k !== 'string' || k === 'then' ? undefined : (o[k] = /^(gain|frequency|Q|detune|playbackRate|delayTime|pan|offset|threshold|knee|ratio|attack|release|(position|orientation|forward|up)[XYZ])$/.test(k) ? param() : (...a) => (k === 'getChannelData' ? new Float32Array(1) : /^(connect)$/.test(k) ? a[0] : node()))), set: (o, k, v) => ((o[k] = v), true) })
+    globalThis.AudioContext = class { constructor() { return node({ state: 'running', sampleRate: 48000, currentTime: 0, destination: node(), listener: node(), createBuffer: (c, n) => node({ length: n, numberOfChannels: c, getChannelData: () => new Float32Array(n) }), decodeAudioData: async () => node({ length: 1, duration: 0 }), resume: async () => {}, audioWorklet: { addModule: async () => {} } }) } }
+    globalThis.addEventListener ??= () => {}
+  }
   const cfg = path.join(root, 'world.config.yaml')
   const db = path.join(root, 'database.sql')
   const database = async () => { const m = await import('sql.js'); return openDatabase({ initSqlJs: m.default, schema: fs.existsSync(db) ? fs.readFileSync(db, 'utf8') : '' }) }
