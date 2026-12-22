@@ -1,5 +1,9 @@
 // The porter's browser runtime: a Spawn game's files, unchanged, on the porter's engine.
-import { modules, worldYml, ymls, gameName, library, data } from 'virtual:game'
+import { modules, worldYml, ymls, gameName, library, data, config, keepWorld, libTools, database } from 'virtual:game'
+import YAML from 'yaml'
+import { createSaver } from '../runtime/save.js'
+import { openDatabase } from '../runtime/jobs.js'
+import { store, storage, blobs, playerKey, createPage, createFiles, openLink, createHaptic } from '../runtime/web/device.js'
 import { createEngine } from '../runtime/engine.js'
 import { createInputState, stickUse } from '../runtime/input.js'
 import { createBoxes } from '../runtime/web/boxes.js'
@@ -24,7 +28,10 @@ const engine = createEngine({
   beforeStep: () => boxes.beforeStep(),
   afterStep: () => platform.afterStep(),
   onError: (key) => console.warn('porter:', key),
-  files: { bytes: async (p) => new Uint8Array(await (await fetch(p)).arrayBuffer()), open: async () => null },
+  config, storage, files: createFiles(), page: createPage(canvasEl), open: openLink, haptic: createHaptic(),
+  me: { name: localStorage.getItem('porter.name') || 'PLAYER', id: 1, key: playerKey() },
+  jobs: { store: store('jobs'), database: database && (async () => { const d = await database(); const db = await openDatabase({ ...d, load: () => blobs.read('database'), save: (b) => blobs.write('database', b) }); for (const p of db.problems) console.warn('porter: database.sql:', p); return db }) },
+  restart: () => location.reload(), rejoin: () => location.reload(),
   // room.join: reload the game in the other room ('main' is the public one)
   roomName: new URLSearchParams(location.search).get('room') || 'main',
   joinRoom: (name) => {
@@ -36,8 +43,17 @@ const engine = createEngine({
 const platform = attachInput(input, canvasEl, pointer, canvas, pointers)
 
 status.textContent = `Loading ${modules.length} files…`
-await engine.load(modules, worldYml)
+// a folder's own yml: [folder, its tools]
+const parts = ymls.filter(([f]) => f.includes('/')).map(([f, t]) => { try { return [f.slice(0, f.lastIndexOf('/')), YAML.parse(t)?.tools] } catch { return [f, null] } }).filter(([, t]) => Array.isArray(t))
+await engine.load(modules, worldYml, { library: libTools, parts })
 for (const [file, text] of ymls) engine.blocksFrom(file, text)
+// what this player kept from the last time: read before the first step, written every few seconds and as they leave
+engine.saver = createSaver(engine, { store: store('save'), keepWorld })
+if (!new URLSearchParams(location.search).has('fresh')) engine.saver.restore(store('save').get())
+const keep = () => engine.saver?.save()
+addEventListener('pagehide', keep); addEventListener('beforeunload', keep)
+document.addEventListener('visibilitychange', () => { if (document.hidden) keep() })
+engine.settled('server', true)
 status.textContent = ''
 
 // Multiplayer: ?room=<name> joins a room (on ?server=, the build's PORTER_ROOMS, or this page's
@@ -72,7 +88,7 @@ function renderProblem(m) {
 }
 let renderer = null
 const libs = (await Promise.all((library || []).map(([n, load]) => load().then((m) => [n, m], () => null)))).filter(Boolean)
-try { renderer = await createRenderer(canvasEl, { mods: engine.mods, libs, data, onError: renderProblem }) } catch (e) { renderProblem('could not start: ' + e.message) }
+try { renderer = await createRenderer(canvasEl, { mods: engine.mods, libs, data, onError: renderProblem }); engine.settled('gpu') } catch (e) { renderProblem('could not start: ' + e.message) }
 
 // Fixed 60 steps a second; boxes and input every frame.
 const DT = 1 / 60

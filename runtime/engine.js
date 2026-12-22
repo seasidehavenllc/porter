@@ -4,6 +4,8 @@ import YAML from 'yaml'
 import * as T from './things.js'
 import { applyInput } from './input.js'
 import { rolled, wornBy } from './lib/avatar/person.js'
+import { createJobs } from './jobs.js'
+import { createChat } from './chat.js'
 const drawnBy = new WeakMap()
 import { initPhysics, stepPhysics, setLand, physicsStats, solidList, moveThing, raycast } from './physics.js'
 
@@ -16,23 +18,46 @@ export function createEngine(platform = {}) {
     errors.set(key, (errors.get(key) || 0) + 1)
     if (errors.get(key) === 1) platform.onError?.(key, e)
   }
-  const frameHandlers = []
+  // on(event, fn): what a game listens for. "frame" with each picture; "gpu" once it can draw; "server" on the
+  // device that runs the world; "chat" "unsaid" "making" as they come. One already past is told at once.
+  const handlers = new Map(), past = new Map()
+  const on = (ev, fn) => {
+    if (typeof fn !== 'function') return () => {}
+    let l = handlers.get(ev); if (!l) handlers.set(ev, (l = []))
+    l.push(fn)
+    if (past.has(ev)) queueMicrotask(() => { try { fn(...past.get(ev)) } catch (e) { record(`on(${ev})`, e) } })
+    return () => { const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1) }
+  }
+  const emit = (ev, ...args) => { for (const fn of [...(handlers.get(ev) || [])]) { try { fn(...args) } catch (e) { record(`on(${ev})`, e) } } }
+  const settled = (ev, ...args) => { past.set(ev, args); emit(ev, ...args) } // a thing that happens once
   const me = platform.me || { name: 'PLAYER', guest: false, builds: false, god: false, id: 1, picture: async () => new Uint8Array(), person: '' }
   if (!me.person) me.person = rolled(me.id || 1)
+  // what a game may ask of its player; what only Spawn knows of them (friends, purchases) is empty
+  for (const [k, v] of Object.entries({ key: String(me.id || 1), guest: false, god: false, builds: false, mods: false, owns: [], friends: [], liked: [], wisps: [], waitlisted: false, party: null, guild: null, den: null, region: '', left: null, right: null,
+    lookSensitivity: 1, invertY: false, fov: 0, reduceMotion: false, reduceFlashing: false, talking: false, picture: async () => new Uint8Array(), figure: async () => new Uint8Array() })) if (me[k] === undefined) me[k] = v
   const canvas = platform.canvas || { width: 1280, height: 720, safeArea: [0, 0, 1280, 720] }
   const pointer = platform.pointer || { x: 0, y: 0, dx: 0, dy: 0, down: false, buttons: 0, touch: false, wheel: 0 }
   // room.join(name) moves to another room (a custom match, back to 'main'): the platform reloads the
   // game there; without one it only renames the room.
-  const room = { name: platform.roomName || 'main', build: 0, maxPlayers: 0, reset: () => T.reset(), join: (name) => (platform.joinRoom ? platform.joinRoom(String(name)) : (room.name = String(name))) }
-  const engine = { me, canvas, pointer, room, errors, record, mods: new Map(), tools: [], blocks: 0, input: platform.input }
+  const room = { name: platform.roomName || 'main', build: 0, maxPlayers: 0, solo: false, slot: 0, spectating: false, spectators: [], reset: () => engine.resetRoom(), rejoin: () => platform.rejoin?.(), remove: (p) => engine.net?.remove?.(p), join: (name) => (platform.joinRoom ? platform.joinRoom(String(name)) : (room.name = String(name))) }
+  const engine = { me, canvas, pointer, room, errors, record, on, emit, settled, mods: new Map(), tools: [], blocks: 0, input: platform.input, config: platform.config || {} }
+  const chat = (engine.chat = createChat(engine))
 
   // The globals the reference lists, and four names FAULTLINE uses that it doesn't.
+  const gpu = platform.gpu || {}
+  const nothing = { writeBuffer() {}, writeTexture() {}, readBuffer: async (a) => a, readTexture: async (a) => a, mesh: async () => null, readMesh: async () => [], features: new Set(), limits: {} }
+  for (const k in nothing) if (gpu[k] === undefined) gpu[k] = nothing[k]
+  const page = platform.page || {}
+  const plainPage = { moment() {}, open() {}, cross() {}, back() {}, query: {}, invited: null, ended: false, online: true, lowMemory: false }
+  for (const k in plainPage) if (page[k] === undefined) page[k] = plainPage[k]
+  const files = platform.files || {}
+  const noFiles = { bytes: async () => null, open: async () => null, upload: async () => null, list: async () => [], source: () => [], save: async () => { throw Object.assign(new Error('a ported game saves no files of its own'), { refused: 'blocked' }) } }
+  for (const k in noFiles) if (files[k] === undefined) files[k] = noFiles[k]
   Object.assign(globalThis, {
-    having: T.having, changed: T.changed, near: T.near, spawn: T.spawn, destroy: T.destroy, gone: T.gone,
-    time: T.time, on: (ev, fn) => { if (ev === 'frame') frameHandlers.push(fn) },
-    me, room, canvas, pointer, pointers: platform.pointers || [pointer], detail: 1,
-    gpu: platform.gpu || { writeBuffer() {}, mesh: async () => {} }, files: platform.files || { bytes: async () => new Uint8Array(), open: async () => null },
-    page: platform.page || { moment() {}, open() {} },
+    having: T.having, changed: T.changed, near: T.near, spawn: T.spawn, destroy: T.destroy, gone: T.gone, watch: T.watchThing,
+    time: T.time, on, me, room, canvas, pointer, pointers: platform.pointers || [pointer], detail: platform.detail ?? 1,
+    gpu, files, page, chat: chat.api, storage: platform.storage || memoryStorage(),
+    game: { address: platform.address || '', name: platform.config?.name || '' },
     intersecting: T.intersecting,
     open: platform.open || (() => {}),
     haptic: platform.haptic || (() => {}),
@@ -81,14 +106,17 @@ export function createEngine(platform = {}) {
   globalThis.__porter = { engine, world: T.world, physics: physicsStats, solidList, moveThing, raycast, ...(globalThis.__porter || {}) }
 
   // modules: [[name, () => import(...)]] in any order. Imported one by one, after the globals.
-  engine.load = async (modules, worldYml) => {
+  engine.load = async (modules, worldYml, { library = [], parts = [] } = {}) => {
     await initPhysics()
     // Math.random: the same on every device. Seeded, so what the files make while loading is the
     // same everywhere and multiplayer need not send it.
     let seed = 0x9e3779b9
     Math.random = () => { seed = (seed + 0x6d2b79f5) | 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
     const world = YAML.parse(worldYml || '') || {}
-    engine.tools = (world.tools || []).filter((t) => !t.startsWith('lib/'))
+    // a tool: a file's name, lib/<name>, or `later <name>`, one that comes with its import()
+    const listed = (world.tools || []).map((t) => String(t).replace(/^later\s+/, ''))
+    engine.tools = listed.filter((t) => !t.startsWith('lib/'))
+    engine.libTools = listed.filter((t) => t.startsWith('lib/'))
     for (const [name, load] of modules) {
       try {
         const m = await load()
@@ -96,23 +124,46 @@ export function createEngine(platform = {}) {
         if ('schema' in m) T.defineProperty(name, m)
       } catch (e) { record(name + '.js (load)', e) }
     }
-    setLand(engine.mods.get('land/ground'))
+    engine.landMod = engine.mods.get('land/ground')
+    setLand(engine.landMod)
+    // the library's own tools and properties, the porter's versions: water, weather, joints, doorways
+    for (const [name, load] of library) {
+      try {
+        const m = await load()
+        for (const [prop, def] of Object.entries(m.properties || {})) if (!T.world.defs.has(prop)) { T.defineProperty(prop, def); if (typeof def.step === 'function' && !engine.mods.has(prop)) (engine.libProps ||= new Map()).set(prop, def) }
+        m.begin?.(engine)
+        if (typeof m.step === 'function') (engine.libSteps ||= []).push([name, m.step])
+      } catch (e) { record(name + ' (library)', e) }
+    }
     // lib/motion/move is a property with no file of the game's: its shape comes from the library.
     if (!T.world.defs.has('motion/move')) T.defineProperty('motion/move', await import('./lib/motion/move.js'))
-    engine.toolSteps = engine.tools.map((n) => [n, engine.mods.get(n)?.step]).filter(([, s]) => typeof s === 'function')
-    engine.propSteps = [...engine.mods].filter(([n, m]) => 'schema' in m && typeof m.step === 'function' && !engine.tools.includes(n))
+    engine.toolSteps = engine.tools.map((n) => [n, engine.mods.get(n)?.step, '']).filter(([, s]) => typeof s === 'function')
+    // a folder's own part.yml names tools too: each sees only things with a property of that folder
+    const scoped = new Set()
+    for (const [folder, names] of parts) for (const n of names) {
+      const full = engine.mods.has(folder + '/' + n) ? folder + '/' + n : n, step = engine.mods.get(full)?.step
+      if (typeof step === 'function') { engine.toolSteps.push([full, step, folder]); scoped.add(full) }
+    }
+    engine.propSteps = [...engine.mods].filter(([n, m]) => 'schema' in m && typeof m.step === 'function' && !engine.tools.includes(n) && !scoped.has(n))
+    for (const [n, m] of engine.libProps || []) engine.propSteps.push([n, m])
+    engine.jobs = createJobs(engine, platform.jobs || {})
   }
 
   // Blocks: each key of a .yml is a thing; per: player makes one for this player.
   engine.blocksFrom = (file, text) => {
     const doc = YAML.parse(text) || {}
+    const folder = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : ''
     for (const [key, props] of Object.entries(doc)) {
+      if (folder && key === 'tools' && Array.isArray(props)) continue // the folder's tools, no thing
       try {
-        const { per, ...rest } = props || {}
+        const { per, ...given } = props || {}
+        let rest = given
+        // in a folder a property may be named as its files there are
+        if (folder) { rest = {}; for (const k in given) rest[!T.world.defs.has(k) && T.world.defs.has(folder + '/' + k) ? folder + '/' + k : k] = given[k] }
         const t = T.spawn(rest)
         t.name = key
         t.__block = file.replace(/\.ya?ml$/, '') + ':' + key // the same thing on every device
-        if (per === 'player') t.player = me
+        if (per === 'player' || (Array.isArray(per) && per[0] === 'player')) { t.player = me; if (Array.isArray(per)) t.__per = per.slice(1) }
         engine.blocks++
       } catch (e) { record(`${file}:${key}`, e) }
     }
@@ -122,11 +173,13 @@ export function createEngine(platform = {}) {
     T.time.now += dt * T.time.scale
     platform.beforeStep?.()
     if (engine.input) applyInput(engine.input, me, dt)
-    for (const [n, step] of engine.toolSteps) { T.world.site = n; try { step(dt) } catch (e) { record(n + '.js', e) } }
+    for (const [n, step, scope] of engine.toolSteps) { T.world.site = n; T.world.scope = scope; try { step(dt) } catch (e) { record(n + '.js', e) } finally { T.world.scope = '' } }
     for (const [n, m] of engine.propSteps) {
       T.world.site = n
       for (const t of T.having(n)) { try { m.step(t, dt) } catch (e) { record(n + '.js', e); break } }
     }
+    for (const [n, step] of engine.libSteps || []) { T.world.site = n; try { step(dt) } catch (e) { record(n, e) } }
+    engine.jobs?.step()
     try { stepPhysics(dt) } catch (e) { record('physics', e) }
     // lib/avatar: whom each person is drawn as: their own person, their player's, or one rolled for them
     for (const t of T.having('avatar')) {
@@ -140,10 +193,16 @@ export function createEngine(platform = {}) {
       a.drawn = Array.isArray(a.wears) && a.wears.length ? wornBy(base, a.wears) : base
       drawnBy.set(a, { key: a.drawn === base && Array.isArray(a.wears) && a.wears.length ? null : key, drawn: a.drawn })
     }
+    T.tellWatches((e) => record('watch', e))
     T.settle()
+    engine.saver?.tick(dt)
     engine.input?.endStep?.()
     platform.afterStep?.()
   }
-  engine.frame = (now, dt) => { for (const fn of frameHandlers) { try { fn(now, dt) } catch (e) { record('on(frame)', e) } } }
+  engine.frame = (now, dt) => emit('frame', now, dt)
+  // room.reset(): the room anew, what each player keeps staying: the platform starts the game over
+  engine.resetRoom = () => { engine.saver?.save(); if (platform.restart) platform.restart(); else T.reset() }
   return engine
 }
+
+function memoryStorage() { const m = new Map(); return { read: async (k) => m.get(k) ?? null, write: async (k, v) => { v == null ? m.delete(k) : m.set(k, v) } } }

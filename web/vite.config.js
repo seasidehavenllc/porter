@@ -2,6 +2,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import YAML from 'yaml'
+import { BRINGS } from '../runtime/brings.js'
 import { makeCompiler, loadLocals } from './jswgsl.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -27,6 +29,8 @@ function store() {
     configureServer(s) { s.middlewares.use(serve) },
     configurePreviewServer(s) { s.middlewares.use(serve) },
     closeBundle() {
+      // the game's own data files, by their place in it: files.bytes("notes/a.txt"), new Worker("mill.js")
+      for (const [f, to] of dataFiles(GAME)) { fs.mkdirSync(path.dirname(path.join(outDir, to)), { recursive: true }); fs.copyFileSync(f, path.join(outDir, to)) }
       const from = path.join(CACHE, 'cdn')
       if (!fs.existsSync(from)) { console.warn('porter: no store files for this game yet: run `porter assets ' + GAME + '`'); return }
       fs.cpSync(from, path.join(outDir, 'cdn'), { recursive: true })
@@ -49,7 +53,7 @@ function gameFiles(root) {
       if (e.isDirectory()) visit(p)
       // a library file the game ejected stands in the library's place: it runs when something imports it, not as a part of the game
       else if (p.endsWith('.js')) { if (!ejected(p)) js.push(p) }
-      else if (dir === root && /\.ya?ml$/.test(e.name) && !/^world(\.config)?\.ya?ml$/.test(e.name)) yml.push(p)
+      else if (/\.ya?ml$/.test(e.name) && !/^world(\.config)?\.ya?ml$/.test(e.name)) yml.push(p) // (a folder's too: its placements, its tools)
     }
   }
   visit(root)
@@ -125,6 +129,13 @@ if (!Object.getOwnPropertyDescriptor(Function.prototype, 'wgsl')) Object.defineP
   }
 }
 
+function dataFiles(root) {
+  const out = []
+  const visit = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.name.startsWith('.') || ['node_modules', 'standalone', 'cdn'].includes(e.name)) continue; const p = path.join(d, e.name); if (e.isDirectory()) visit(p); else if (/\.(txt|bin|csv|svg|ttf|otf|woff2?|wasm)$/.test(e.name) || (/\.md$/.test(e.name) && !/^(AGENTS|CLAUDE|README|design)\.md$/i.test(e.name))) out.push([p, path.relative(root, p)]) } }
+  visit(root)
+  return out
+}
+
 function gameData(root) {
   const out = {}
   let total = 0
@@ -132,6 +143,29 @@ function gameData(root) {
   const visit = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.name.startsWith('.') || e.name === 'node_modules') continue; const p = path.join(d, e.name); if (e.isDirectory()) visit(p); else if (p.endsWith('.json') && !skip.test(e.name)) { const st = fs.statSync(p); if (st.size > 256 * 1024 || total + st.size > 8 * 1024 * 1024) continue; total += st.size; out[path.relative(root, p).replace(/\\/g, '/')] = fs.readFileSync(p, 'utf8') } } }
   visit(root)
   return out
+}
+
+// world.config.yaml: the parts a ported game reads
+function worldConfig(text) {
+  let c = {}
+  try { c = YAML.parse(text) || {} } catch { /* a config that will not parse says nothing */ }
+  return { name: c.name || '', achievements: c.achievements || {}, leaderboards: c.leaderboards || {}, settings: c.settings || {}, sell: c.sell || {}, places: c.places || {} }
+}
+const text = (f) => fs.readFileSync(f, 'utf8')
+const usesSql = (js) => js.some((f) => /export\s+const\s+job\b[^;]*?\bsql\s*:/s.test(text(f)))
+// A game whose world is what its players build keeps its world between plays: one that digs or builds the
+// land, or that says so (porter: { keepWorld: true } in world.config.yaml, or PORTER_KEEP_WORLD=1)
+function keepsWorld(root, js) {
+  if (process.env.PORTER_KEEP_WORLD) return process.env.PORTER_KEEP_WORLD !== '0'
+  const c = path.join(root, 'world.config.yaml')
+  if (fs.existsSync(c)) { const m = /keepWorld:\s*(true|false)/.exec(text(c)); if (m) return m[1] === 'true' }
+  return js.some((f) => /import\s*\{[^}]*\bchange\b[^}]*\}\s*from\s*['"]lib\/land['"]/.test(text(f)))
+}
+function libTools(root, js) {
+  const listed = ((() => { try { return YAML.parse(text(path.join(root, 'world.yml')))?.tools || [] } catch { return [] } })()).map((t) => String(t).replace(/^later\s+/, '')).filter((t) => t.startsWith('lib/')).map((t) => t.slice(4))
+  const all = [...js, ...gameFiles(root).yml].map(text).join('\n')
+  for (const [n, re] of Object.entries(BRINGS)) if (re.test(all) && !listed.includes(n)) listed.push(n)
+  return listed.filter((n) => fs.existsSync(path.join(LIB, n + '.js')) && libFile(n) === path.join(LIB, n + '.js'))
 }
 
 function ejectedShaders(root) {
@@ -168,7 +202,12 @@ function game() {
         `import 'virtual:porter-wgsl'`,
         `export const gameName = ${JSON.stringify(name)}`,
         `export const worldYml = ${JSON.stringify(fs.readFileSync(path.join(GAME, 'world.yml'), 'utf8'))}`,
-        `export const ymls = ${JSON.stringify(yml.map((f) => [path.basename(f), fs.readFileSync(f, 'utf8')]))}`,
+        `export const ymls = ${JSON.stringify(yml.map((f) => [path.relative(GAME, f).replace(/\\/g, '/'), fs.readFileSync(f, 'utf8')]))}`,
+        `export const config = ${JSON.stringify(worldConfig(cfg))}`,
+        `export const keepWorld = ${JSON.stringify(keepsWorld(GAME, js))}`,
+        // the porter's own version of each library tool the game lists (one it ejected runs as its own file)
+        `export const libTools = [${libTools(GAME, js).map((n) => `[${JSON.stringify('lib/' + n)}, () => import(${JSON.stringify(path.join(LIB, n + '.js'))})]`).join(',\n')}]`,
+        `export const database = ${usesSql(js) ? `async () => { const [m, w] = await Promise.all([import('sql.js/dist/sql-wasm-browser.js'), import('sql.js/dist/sql-wasm-browser.wasm?url')]); return { initSqlJs: m.default || m, wasm: w.default, schema: ${JSON.stringify(fs.existsSync(path.join(GAME, 'database.sql')) ? fs.readFileSync(path.join(GAME, 'database.sql'), 'utf8') : '')} } }` : 'null'}`,
         `export const modules = [${js.map((f) => `[${JSON.stringify(rel(f))}, () => import(${JSON.stringify(f)})]`).join(',\n')}]`,
         // the ejected library files that carry a shader: what the renderer asks for a name nothing else gives
         // the game's own data files (people's descriptions and the like), by their place in the game
