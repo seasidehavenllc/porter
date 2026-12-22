@@ -80,12 +80,12 @@ export const CAMERA_STRUCT = `struct Camera_ { matrix: mat4x4f, inverse: mat4x4f
 // thing is last: in a uniform buffer a struct member needs 16 bytes to itself (WebKit enforces it; so does the spec)
 export const CAMERA_FLOATS = 16 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 // 76
 
-export const PRELUDE = `
+export let PRELUDE = `
 struct Thing { slot: u32 }
 ${CAMERA_STRUCT}
 @group(0) @binding(0) var<uniform> camera: Camera_;
 @group(0) @binding(1) var<storage, read> things_: array<f32>;
-@group(0) @binding(2) var<uniform> lamps_: array<vec4f, 137>;
+@group(0) @binding(2) var<uniform> lamps_: array<vec4f, 141>;
 @group(0) @binding(3) var repeatSampler: sampler;
 @group(0) @binding(4) var clampSampler: sampler;
 @group(0) @binding(9) var linearSampler: sampler;
@@ -95,6 +95,15 @@ ${CAMERA_STRUCT}
 @group(0) @binding(7) var surfNormal_: texture_2d_array<f32>;
 @group(0) @binding(8) var surfOrm_: texture_2d_array<f32>;
 `
+// The sun's own picture of depth, where this device can carry it: two more things every shader is given.
+export function withShadows() { if (!PRELUDE.includes('shadowMap_')) PRELUDE += '@group(0) @binding(11) var shadowMap_: texture_depth_2d;\n@group(0) @binding(12) var shadowSampler: sampler_comparison;\n' }
+export const SUN_REACH = `fn sunReach(at: vec3f) -> f32 {
+  let m = mat4x4f(lamps_[137], lamps_[138], lamps_[139], lamps_[140]); let p = (m * vec4f(at, 1.)).xyz;
+  let edge = max(abs(p.x), abs(p.y)); if (lamps_[136].z < .5 || edge > .99 || p.z > 1. || p.z < 0.) { return 1.; }
+  let uv = vec2f(p.x * .5 + .5, .5 - p.y * .5); var lit = 0.; let t = 1. / 2048.;
+  for (var i = 0u; i < 4u; i++) { let o = vec2f(f32(i & 1u) - .5, f32(i >> 1u) - .5) * t * 1.6; lit += textureSampleCompareLevel(shadowMap_, shadowSampler, uv + o, p.z - .0004); }
+  return mix(lit * .25, 1., smoothstep(.8, .99, edge));
+}`
 // shared built-in functions, pulled in by name when referenced (SLOT_ and THINGS_ are filled in per frame layout)
 export function builtins(slotSize) {
   return `
@@ -237,7 +246,8 @@ fn surfaceAt_(name: u32, at: vec3f, n0: vec3f, meters: f32) -> Surface {
 }
 // lib/light, the porter's own: a sun from a light/sun thing, lamps from light/lamp things
 fn sunDirection() -> vec3f { return normalize(camera.sun.xyz); }
-fn sunlight(at: vec3f, normal: vec3f) -> vec3f { return camera.sunColor.rgb * max(dot(normal, sunDirection()), 0.); }
+fn sunlight(at: vec3f, normal: vec3f) -> vec3f { return camera.sunColor.rgb * max(dot(normal, sunDirection()), 0.) * sunReach(at + normal * .03); }
+fn sunReach(at: vec3f) -> f32 { return 1.; }
 fn lamplight(at: vec3f, normal: vec3f) -> vec3f {
   var sum = vec3f(0.);
   for (var i = 0u; i < min(camera.lamps, 64u); i++) {
@@ -382,10 +392,15 @@ export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn 
   ${fragOut}
 }`
   const encode = screen ? fs.replace(fragOut, /^vec3f?$|^vec3<f32>$/.test(ret) ? 'let g_ = vec4f(fragment(c), 1.); return vec4f(outGlass_(g_.rgb), g_.a);' : 'let g_ = fragment(c); return vec4f(outGlass_(g_.rgb), g_.a);') : fs
+  const cuts = own.get('keep') && !screen ? `
+@fragment fn ks_(io: IO_, @builtin(front_facing) ff: bool) {
+  var c: VertexOutput; ${fromIO.join(' ')} c.thing = Thing(io.thing_); c.pixel = io.pos_; c.frontFacing = ff; c.instanceIndex = io.inst_;
+  if (!keep(c)) { discard; }
+}` : ''
   // the shared declarations it reaches, lit and Painted_ included
-  const deps = closure([VI, VO, ownText, vs, encode].join('\n'), pool)
-  const code = [PRELUDE, placed ? 'var<private> place0_: vec4f; var<private> place1_: vec4f; var<private> place2_: vec4f;' : '', VI, VO, deps.map((d) => d.text).join('\n'), ownText, IO, vs, encode].join('\n')
-  return { code, vars: deps.filter((d) => d.kind === 'var').map((d) => d.name), voFields: userFields }
+  const deps = closure([VI, VO, ownText, vs, encode, cuts].join('\n'), pool)
+  const code = [PRELUDE, placed ? 'var<private> place0_: vec4f; var<private> place1_: vec4f; var<private> place2_: vec4f;' : '', VI, VO, deps.map((d) => d.text).join('\n'), ownText, IO, vs, encode, cuts].join('\n')
+  return { code, cuts: !!cuts, vars: deps.filter((d) => d.kind === 'var').map((d) => d.name), voFields: userFields }
 }
 
 export function wgslType(format) {

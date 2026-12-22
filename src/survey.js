@@ -97,10 +97,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const own = look(j.dir, j.g), r = await run(j.dir)
     const errs = r.out.split('\n').filter((l) => l.startsWith('ERR ')).map((l) => l.slice(4))
     lines.push([j.g, `${own.js} js, ${own.ejected} ejected, ${own.yml} yml; ${r.code === 0 ? 'ran to the end' : 'stopped (' + r.code + ')'}; errors ${errs.length}`])
+    const how = /^TIMES (.+)$/m.exec(r.out)?.[1]
+    if (how) note('errors', j.g + ' had them: ' + how, j.g)
     for (const e of errs) note('errors', e, j.g)
   } }))
   // each built, one after another (vite keeps one cache), and opened in a browser three at a time
-  if (process.env.CHROME) {
+  if (process.env.SEE || process.env.CHROME) {
     const built = [], going = new Set()
     for (const g of games.map((_, i) => 'g' + (i + 1))) {
       const dir = path.join(tmp, g), out = path.join(tmp, g + '-out')

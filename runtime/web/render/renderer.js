@@ -20,7 +20,7 @@ import { modelOf, loadedModels } from '../../models.js'
 import { EMIT, emitPart, emitRows, fillEmit } from './emit.js'
 import { finishes } from '../../finishes.js'
 import { RIGS, rigOfThing, rig } from '../../rigs.js'
-import { PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix, fixLogicMix, renameReserved, unreserved } from './wgsl.js'
+import { withShadows, SUN_REACH, PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix, fixLogicMix, renameReserved, unreserved } from './wgsl.js'
 
 // the land: world-space cubes, each wearing the surface its voxel() names, else the land's dye
 const LAND_SHADER = `
@@ -211,6 +211,11 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const callTex = (t) => callTextures(t, textureDefs)
   const fixText = callTex
 
+  // the sun's shadows: on a computer; a phone goes without (?shadows=1, ?shadows=0 say so outright)
+  const askedShade = new URLSearchParams(globalThis.location?.search || '').get('shadows')
+  const phone = (navigator.maxTouchPoints || 0) > 1 && Math.min(screen.width, screen.height) < 1100
+  const shadows = askedShade !== null ? askedShade !== '0' : !phone
+  if (shadows) withShadows()
   const pool = collectShared(texts.map(fixText))
   const addPool = (text) => { for (const it of topLevel(text)) if (it.name && !pool.has(it.name) && !/^(vertex|fragment|keep|overlay|VertexOutput)$/.test(it.name)) pool.set(it.name, it) }
   // the library files a game ejected: what their shaders say stands behind the game's and the porter's own,
@@ -231,6 +236,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   // fields of things the shaders read: property_field(k), property_field_x(k)
   let slotSize = BASE_FIELDS
   const QCAP = 256
+  if (shadows) for (const it of topLevel(SUN_REACH)) if (!pool.has(it.name)) pool.set(it.name, it)
   const fieldWriters = [] // [offset, (t) => number]
   const accessors = []
   for (const [name, def] of world.defs) {
@@ -367,17 +373,24 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     { binding: 8, visibility: VF, texture: { viewDimension: '2d-array' } },
     { binding: 9, visibility: VF, sampler: {} },
     { binding: 10, visibility: VF, sampler: {} },
+    ...(shadows ? [{ binding: 11, visibility: VF, texture: { sampleType: 'depth' } }, { binding: 12, visibility: VF, sampler: { type: 'comparison' } }] : []),
   ] })
   let surf = emptySurfaces(device, surfaceNames.length)
   const camBuf = device.createBuffer({ size: CAMERA_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   let thingBuf = device.createBuffer({ size: 4096, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   let boneBuf = device.createBuffer({ size: 4096, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-  const lampBuf = device.createBuffer({ size: 137 * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const lampBuf = device.createBuffer({ size: 141 * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const repeatSampler = device.createSampler({ addressModeU: 'repeat', addressModeV: 'repeat', magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' })
   const linearSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' }), nearestSampler = device.createSampler({})
   const clampSampler = device.createSampler({ magFilter: 'nearest', minFilter: 'linear' })
-  let bind0 = null
-  const makeBind0 = () => { bind0 = device.createBindGroup({ layout: layout0, entries: [{ binding: 0, resource: { buffer: camBuf } }, { binding: 1, resource: { buffer: thingBuf } }, { binding: 2, resource: { buffer: lampBuf } }, { binding: 3, resource: repeatSampler }, { binding: 4, resource: clampSampler }, { binding: 5, resource: { buffer: boneBuf } }, { binding: 6, resource: surf.color.createView({ dimension: '2d-array' }) }, { binding: 7, resource: surf.normal.createView({ dimension: '2d-array' }) }, { binding: 8, resource: surf.orm.createView({ dimension: '2d-array' }) }, { binding: 9, resource: linearSampler }, { binding: 10, resource: nearestSampler }] }) }
+  const SHADE = 2048
+  const shadeTex = shadows ? device.createTexture({ size: [SHADE, SHADE], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING }) : null
+  const noShade = shadows ? device.createTexture({ size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING }) : null
+  const shadeSampler = shadows ? device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' }) : null
+  const sunBuf = shadows ? device.createBuffer({ size: CAMERA_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }) : null
+  let bind0 = null, bindSun = null
+  const bindFor = (cam, shade) => device.createBindGroup({ layout: layout0, entries: [{ binding: 0, resource: { buffer: cam } }, { binding: 1, resource: { buffer: thingBuf } }, { binding: 2, resource: { buffer: lampBuf } }, { binding: 3, resource: repeatSampler }, { binding: 4, resource: clampSampler }, { binding: 5, resource: { buffer: boneBuf } }, { binding: 6, resource: surf.color.createView({ dimension: '2d-array' }) }, { binding: 7, resource: surf.normal.createView({ dimension: '2d-array' }) }, { binding: 8, resource: surf.orm.createView({ dimension: '2d-array' }) }, { binding: 9, resource: linearSampler }, { binding: 10, resource: nearestSampler }, ...(shadows ? [{ binding: 11, resource: shade.createView() }, { binding: 12, resource: shadeSampler }] : [])] })
+  const makeBind0 = () => { bind0 = bindFor(camBuf, shadeTex); if (shadows) bindSun = bindFor(sunBuf, noShade) }
   makeBind0()
   if (surfaceNames.length) loadSurfaces(device, surfaceNames.map((n) => [n, surfacePaths.get(n)]), (m) => report('surfaces', m)).then((s2) => { surf = s2; makeBind0(); stats.surfaces = s2.loaded })
   function group1(vars) {
@@ -514,14 +527,23 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     const pk = vertexCount || isStd ? null : packing(layout)
     const attrs = vertexCount ? [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] : isStd ? (() => { let off = 3; return [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, ...layout.map((a, i) => { const r = { shaderLocation: i + 1, offset: off * 4, format: wide(a.format) }; off += formatComponents(a.format); return r })] })() : [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, ...pk.at.map((a, i) => ({ shaderLocation: i + 1, offset: a.off, format: a.format }))]
     if (vertexCount) layout.forEach((a, i) => attrs.push({ shaderLocation: i + 1, offset: 0, format: wide(a.format) }))
+    const corners = [{ arrayStride: vertexCount ? 0 : isStd ? STRIDE * 4 : pk.stride, attributes: attrs }, { arrayStride: 8, stepMode: 'instance', attributes: [{ shaderLocation: 15, offset: 0, format: 'uint32x2' }] }, ...(mod.placed ? [{ arrayStride: 48, stepMode: 'instance', attributes: [12, 13, 14].map((l, i) => ({ shaderLocation: l, offset: i * 16, format: 'float32x4' })) }] : [])]
     const pipeline = await device.createRenderPipelineAsync({
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout0, g1.layout] }),
-      vertex: { module, entryPoint: 'vs_', buffers: [{ arrayStride: vertexCount ? 0 : isStd ? STRIDE * 4 : pk.stride, attributes: attrs }, { arrayStride: 8, stepMode: 'instance', attributes: [{ shaderLocation: 15, offset: 0, format: 'uint32x2' }] }, ...(mod.placed ? [{ arrayStride: 48, stepMode: 'instance', attributes: [12, 13, 14].map((l, i) => ({ shaderLocation: l, offset: i * 16, format: 'float32x4' })) }] : [])] },
+      vertex: { module, entryPoint: 'vs_', buffers: corners },
       fragment: { module, entryPoint: 'fs_', targets: [mod.screen ? { format, blend: blend || OVER } : { format: HDR, ...(blend ? { blend } : {}) }] },
       primitive: { topology: P.topology || 'triangle-list', cullMode: P.cullMode || 'none' },
       ...(mod.screen ? {} : { depthStencil: { format: 'depth24plus', depthWriteEnabled: P.depthWriteEnabled ?? !blend, depthCompare: P.depthCompare || 'less' } }),
     })
-    return { pipeline, group1: g1.group, isStd, layout, floats, pk, vertexCount, blend: !!blend, fallback }
+    // the same shape told as depth alone, for the sun's picture; what gives light or blends throws none
+    const shade = shadows && !blend && !mod.screen && P.depthCompare !== 'always' && P.depthWriteEnabled !== false && (!P.topology || P.topology === 'triangle-list') ? await device.createRenderPipelineAsync({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [layout0, g1.layout] }),
+      vertex: { module, entryPoint: 'vs_', buffers: corners },
+      ...(composed.cuts ? { fragment: { module, entryPoint: 'ks_', targets: [] } } : {}),
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 2 },
+    }).catch(() => null) : null
+    return { pipeline, shade, group1: g1.group, isStd, layout, floats, pk, vertexCount, blend: !!blend, fallback }
   }
   const OVER = { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } }
   const glass = new Map() // files with an overlay -> what draws it on the screen
@@ -1050,6 +1072,16 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     cam.set([...L.sun.color, 1], 64)
     ci[68] = Math.round(at[0] / 64) * 64; ci[69] = Math.round(at[1] / 64) * 64; ci[70] = Math.round(at[2] / 64) * 64; cu[71] = camSlot
     device.queue.writeBuffer(camBuf, 0, cam)
+    // the sun's view: a square of ground before the eye, moved by whole texels so its edges hold still
+    const shading = shadows && !flat && L.sun.color.some((x) => x > 0.02)
+    if (shadows) {
+      const HALF = 45, D = L.sun.dir, l = Math.hypot(...D) || 1, d = D.map((x) => x / l), a = Math.abs(d[1]) > 0.99 ? [1, 0, 0] : [0, 1, 0]
+      const X = [a[1] * d[2] - a[2] * d[1], a[2] * d[0] - a[0] * d[2], a[0] * d[1] - a[1] * d[0]], xl = Math.hypot(...X), x = X.map((v) => v / xl), y = [d[1] * x[2] - d[2] * x[1], d[2] * x[0] - d[0] * x[2], d[0] * x[1] - d[1] * x[0]]
+      const c = [at[0] - R[2] * 28, at[1] - R[6] * 10, at[2] - R[10] * 28], dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2], T = (2 * HALF) / SHADE, u = Math.round(dot(c, x) / T) * T, v = Math.round(dot(c, y) / T) * T, w = dot(c, d), DEEP = 200
+      const M = new Float32Array([x[0] / HALF, y[0] / HALF, -d[0] / (2 * DEEP), 0, x[1] / HALF, y[1] / HALF, -d[1] / (2 * DEEP), 0, x[2] / HALF, y[2] / HALF, -d[2] / (2 * DEEP), 0, -u / HALF, -v / HALF, w / (2 * DEEP) + 0.5, 1])
+      const sunCam = cam.slice(); sunCam.set(M, 0); device.queue.writeBuffer(sunBuf, 0, sunCam)
+      device.queue.writeBuffer(lampBuf, 137 * 16, M); device.queue.writeBuffer(lampBuf, 136 * 16 + 8, new Float32Array([shading ? 1 : 0]))
+    }
 
     looks = { at, space, inv, flat, fw: [-R[2], -R[6], -R[10]] }
     // gather draws
@@ -1174,6 +1206,19 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     if (bytes) device.queue.writeBuffer(instBuf, 0, inst.a, 0, inst.n)
 
     const encd = device.createCommandEncoder()
+    if (shadows && shading) {
+      const sp = encd.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: shadeTex.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 } })
+      sp.setBindGroup(0, bindSun)
+      for (const it of opaque) {
+        const [part, m, first, n, places] = it
+        if (!part.shade) continue
+        sp.setPipeline(part.shade); sp.setBindGroup(1, part.group1); sp.setVertexBuffer(0, m.buf || zeroBuf)
+        if (places) { sp.setVertexBuffer(1, instBuf, first * 8, n * 8); sp.setVertexBuffer(2, places); sp.draw(m.count, n); continue }
+        sp.setVertexBuffer(1, instBuf)
+        if (m.index) { sp.setIndexBuffer(m.index, m.indexFormat); sp.drawIndexed(m.count, n, 0, 0, first) } else sp.draw(m.count, n, 0, first)
+      }
+      sp.end()
+    }
     const pass = encd.beginRenderPass({
       colorAttachments: [{ view: hdr.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
       depthStencilAttachment: { view: depth.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
