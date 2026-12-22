@@ -13,9 +13,13 @@ import { scatterText, createScatter } from './scatter.js'
 import { rigOf, bodyOfArt, descriptions, describe } from '../../lib/avatar/person.js'
 import { figure } from '../../lib/avatar/figure.js'
 import { attributes as LIB_ATTRS, material } from '../../lib/mesh.js'
-import * as voxelLib from '../../lib/avatar/voxel.js'
-import { bonesOf, bonesOfRig, rigFloats, BONE_FLOATS, qeuler } from './bones.js'
-import { RIGS, rigOfThing } from '../../rigs.js'
+import * as voxelLib from '../../lib/avatar/blocks.js'
+import { bonesOf, bonesOfRig, standsMid, rigFloats, BONE_FLOATS, qeuler } from './bones.js'
+import { modelPart, modelPath, modelPictures, solidOf } from './modelpart.js'
+import { modelOf, loadedModels } from '../../models.js'
+import { EMIT, emitPart, emitRows, fillEmit } from './emit.js'
+import { finishes } from '../../finishes.js'
+import { RIGS, rigOfThing, rig } from '../../rigs.js'
 import { PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix, fixLogicMix, renameReserved, unreserved } from './wgsl.js'
 
 // the land: world-space cubes, each wearing the surface its voxel() names, else the land's dye
@@ -158,9 +162,12 @@ function ownArt(art) {
     },
   }
 }
+// a model with no bones stands on one that never moves
+const STILL_RIG = { ...rig('model:still', { all: { at: [0, 0, 0] } }), upright: true }
+RIGS.delete('model:still') // (it is no game's)
 const noTable = () => null, noDye = () => {}
 
-export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onError = () => {} }) {
+export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imported = [], emits = false, onError = () => {} }) {
   descriptions(data)
   if (!navigator.gpu) throw new Error('WebGPU is not available in this browser')
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
@@ -175,7 +182,12 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
   const report = (file, msg) => { problems.push([file, msg]); onError(`${file}: ${msg}`) }
 
   // ---- shader sources ------------------------------------------------------------------------------
+  // a file that names a model draws it, as a part of its own making
+  mods = new Map(mods)
+  for (const [n, m] of mods) if (typeof m.mesh !== 'function' && modelPath(m.model) && 'schema' in m) mods.set(n, await modelPart(m, n))
+  for (const M of loadedModels()) await modelPictures(M)
   const srcOf = (m) => (typeof m.shader === 'string' ? renameReserved(fixLogicMix(fixBitMix(m.shader.replace(/\bmainCamera\b/g, 'camera')))) : '')
+  if (emits) mods.set(EMIT, emitPart)
   const all = [...mods]
   const texts = [...all.map(([, m]) => srcOf(m)), srcOf(voxelLib)].filter(Boolean)
   const allIds = new Set(texts.join('\n').match(/[A-Za-z_]\w*/g) || [])
@@ -183,6 +195,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
   // textures, game-wide by name: texture vars and name(uv) samplers
   const textureDefs = new Map() // name -> source spec
   for (const [, m] of all) if (m.textures && typeof m.textures === 'object') for (const [n, spec] of Object.entries(m.textures)) if (!textureDefs.has(n)) textureDefs.set(n, spec)
+  for (const [n, spec] of Object.entries(finishes.textures)) if (!textureDefs.has(n)) textureDefs.set(n, spec)
   const callTex = (t) => callTextures(t, textureDefs)
   const fixText = callTex
 
@@ -270,7 +283,13 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
   // surfaces: names as numbers; surface() gives a plain surface until store textures are loaded
   const surfacePaths = new Map() // name -> store path
   for (const [, m] of all) if (m.surfaces && typeof m.surfaces === 'object') for (const [n, p] of Object.entries(m.surfaces)) if (!surfacePaths.has(n)) surfacePaths.set(n, p)
+  for (const [n, p] of Object.entries(finishes.surfaces)) if (!surfacePaths.has(n)) surfacePaths.set(n, p)
   const surfaceNames = [...surfacePaths.keys()]
+  finishes.surfaceId = new Map(surfaceNames.map((n, i) => [n, i]))
+  // (at most eight pictures laid on faces: each is one a shader binds)
+  const laidPictures = Object.keys(finishes.textures).filter((n) => !/uint|sint/.test(textureDefs.get(n)?.format || '')).slice(0, 8)
+  finishes.textureId = new Map(laidPictures.map((n, i) => [n, i]))
+  addPool(`fn meshTexel_(raw: u32, uv: vec2f) -> vec4f { ${laidPictures.map((n, i) => `if (raw == ${i + 1}u) { return textureSampleBias(${n}, repeatSampler, uv${layered(textureDefs.get(n)) ? ', 0u' : ''}, 0.); }`).join(' ')} return vec4f(1.); }`)
   addPool(surfaceNames.map((n, i) => `const ${n}: u32 = ${i}u;`).join('\n'))
   addPool(`fn surface(name: u32, c: VertexOutput, meters: f32) -> Surface { return surfaceAt_(name, c.at, faceView_(c.normal, c.at), meters); }`)
   for (const [n, spec] of textureDefs) {
@@ -304,12 +323,13 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
   }
   for (const [n, r] of resources) if (!r.gpu && (r.kind === 'storage' || r.kind === 'uniform')) r.gpu = device.createBuffer({ size: 256, usage: (r.kind === 'uniform' ? GPUBufferUsage.UNIFORM : GPUBufferUsage.STORAGE) | GPUBufferUsage.COPY_DST })
   // the game's gpu.writeBuffer(array, offset, size)
-  if (globalThis.gpu) globalThis.gpu.writeBuffer = (a, off = 0, size) => {
+  const gpuWrite = (a, off = 0, size) => {
     const b = arrays.get(a)
     if (!b || !ArrayBuffer.isView(a)) return
-    const bytes = Math.min(size ?? a.byteLength, a.byteLength - off * a.BYTES_PER_ELEMENT, b.size - off * a.BYTES_PER_ELEMENT) & ~3
+    const bytes = Math.min(size === undefined ? a.byteLength : size * a.BYTES_PER_ELEMENT, a.byteLength - off * a.BYTES_PER_ELEMENT, b.size - off * a.BYTES_PER_ELEMENT) & ~3
     if (bytes > 0) device.queue.writeBuffer(b, off * a.BYTES_PER_ELEMENT, a.buffer, a.byteOffset + off * a.BYTES_PER_ELEMENT, bytes)
   }
+  if (globalThis.gpu) globalThis.gpu.writeBuffer = gpuWrite
   const written = new Map() // array -> the texture made of it
   await Promise.all([...textureDefs].map(async ([n, spec]) => { const r = resources.get(n); if (!r) return; const m = await makeTexture(device, spec, (e) => report('textures', n + ': ' + e)); r.gpu = m.tex; r.view = m.view; r.sample = unfiltered(spec?.format) ? 'unfilterable-float' : /uint/.test(spec?.format || '') ? 'uint' : /sint/.test(spec?.format || '') ? 'sint' : 'float'; if (m.source && ArrayBuffer.isView(m.source)) written.set(m.source, m) }))
   // the game's gpu.writeTexture(array, [x, y, z], [w, h, d]): its texels again, or a part of them
@@ -356,12 +376,22 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
   }
 
   // ---- pipelines, one per drawn file ---------------------------------------------------------------------
-  const drawn = all.filter(([n, m]) => !(n === 'avatar/art' && cornered(m)) && (typeof m.mesh === 'function' || typeof m.vertexCount === 'number') && 'schema' in m && n !== 'avatar' && !/\bfn overlay\s*\(/.test(typeof m.shader === 'string' ? m.shader : ''))
+  // (the walking ring and people's own marks on the glass are drawn by the page: web/main.js)
+  const ownGlass = (n, m) => /^(input|avatar)\//.test(n) && /\bfn\s+overlay\s*\(/.test(typeof m.shader === 'string' ? m.shader : '')
+  const drawn = all.filter(([n, m]) => !(n === 'avatar/art' && cornered(m)) && (typeof m.mesh === 'function' || typeof m.vertexCount === 'number') && 'schema' in m && n !== 'avatar' && !ownGlass(n, m))
   // people: things with avatar, drawn by the game's avatar/art if it has one, else lib/avatar's own
   const gameArt = mods.get('avatar/art')
   bodyOfArt(null)
   const avatarArt = gameArt && cornered(gameArt) ? ownArt(gameArt) : gameArt || voxelLib
   if (world.defs.has('avatar') || true) drawn.push(['avatar', avatarArt])
+  // a file with a mesh and no schema, that no other file takes for its own use, is drawn once, where it lies
+  const solo = new Set()
+  if (mods.has(EMIT)) { solo.add(EMIT); drawn.push([EMIT, emitPart]) }
+  const SPOKEN = /^(land|light|geometry|avatar|fx|water|portal|sky|sound|people)\//
+  for (const [n, m] of all) if (n !== EMIT && !('schema' in m) && !imported.includes(n) && !SPOKEN.test(n) && typeof m.shader === 'string' && (typeof m.mesh === 'function' || typeof m.vertexCount === 'number') && !ownGlass(n, m) && !m.passes) {
+    if (m.chunkSize || m.mesh?.length > 2) { console.warn('porter: ' + n + ': a mesh of chunks is not drawn yet'); continue }
+    solo.add(n); drawn.push([n, m])
+  }
   const artSees = typeof gameArt?.shader === 'string' && /\bcamera\s*\.\s*thing\b/.test(gameArt.shader)
   const parts = new Map() // file -> part
   const stubbed = new Set() // names no file or library defines, given a zero
@@ -371,7 +401,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     const isStd = !mod.attributes || mod.attributes === LIB_ATTRS || JSON.stringify(mod.attributes) === JSON.stringify(LIB_ATTRS)
     const vertexCount = typeof mod.vertexCount === 'number' && typeof mod.mesh !== 'function' ? mod.vertexCount : 0
     const layout = vertexCount ? [] : isStd ? STD_LAYOUT : Object.entries(mod.attributes).map(([n, f]) => ({ name: unreserved(n), format: f }))
-    const composed = composeModule({ shaderText, pool, layout, vertexCount, placed: !!mod.placed }), vars = composed.vars
+    const composed = composeModule({ shaderText, pool, layout, vertexCount, placed: !!mod.placed, screen: !!mod.screen }), vars = composed.vars
     // a slope (dpdx) asked for under an 'if' is allowed, as the game's own compiler allowed it
     const code = 'diagnostic(off, derivative_uniformity);\n' + composed.code
     const module = device.createShaderModule({ code })
@@ -444,13 +474,19 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     const pipeline = await device.createRenderPipelineAsync({
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout0, g1.layout] }),
       vertex: { module, entryPoint: 'vs_', buffers: [{ arrayStride: vertexCount ? 0 : isStd ? STRIDE * 4 : pk.stride, attributes: attrs }, { arrayStride: 8, stepMode: 'instance', attributes: [{ shaderLocation: 15, offset: 0, format: 'uint32x2' }] }, ...(mod.placed ? [{ arrayStride: 48, stepMode: 'instance', attributes: [12, 13, 14].map((l, i) => ({ shaderLocation: l, offset: i * 16, format: 'float32x4' })) }] : [])] },
-      fragment: { module, entryPoint: 'fs_', targets: [{ format: HDR, ...(blend ? { blend } : {}) }] },
+      fragment: { module, entryPoint: 'fs_', targets: [mod.screen ? { format, blend: blend || OVER } : { format: HDR, ...(blend ? { blend } : {}) }] },
       primitive: { topology: P.topology || 'triangle-list', cullMode: P.cullMode || 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: P.depthWriteEnabled ?? !blend, depthCompare: P.depthCompare || 'less' },
+      ...(mod.screen ? {} : { depthStencil: { format: 'depth24plus', depthWriteEnabled: P.depthWriteEnabled ?? !blend, depthCompare: P.depthCompare || 'less' } }),
     })
     return { pipeline, group1: g1.group, isStd, layout, floats, pk, vertexCount, blend: !!blend, fallback }
   }
+  const OVER = { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } }
+  const glass = new Map() // files with an overlay -> what draws it on the screen
+  async function prepareGlass(name, mod) {
+    try { glass.set(name, await makePipeline(name, { ...mod, screen: true }, fixText(srcOf(mod)), false)) } catch (e) { report(name, 'overlay: ' + e.message.slice(0, 300)) }
+  }
   async function prepare(name, mod) {
+    if (/\bfn\s+overlay\s*\(/.test(srcOf(mod)) && !mod.instead) { await prepareGlass(name, mod); if (!/\bfn\s+fragment\s*\(/.test(srcOf(mod))) { parts.set(name, null); return } }
     const own = srcOf(mod)
     try { parts.set(name, await makePipeline(name, mod, own ? fixText(own) : materialText, false)) } catch (e) {
       report(name, 'shader: ' + e.message.slice(0, 400))
@@ -671,7 +707,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
 
   // Drawn things are solid by their own shape: physics asks for a thing's triangles (unit box) by
   // the same key its mesh is kept by.
-  setSolids(drawn.filter(([n, m]) => n !== 'avatar' && typeof m.mesh === 'function' && m.local !== true && world.defs.get(n)?.local !== true && m.pointerEvents !== 'none').map(([n, m]) => {
+  setSolids(drawn.filter(([n, m]) => n !== 'avatar' && !solo.has(n) && typeof m.mesh === 'function' && m.local !== true && world.defs.get(n)?.local !== true && m.pointerEvents !== 'none').map(([n, m]) => {
     const takes = m.mesh.length >= 3
     return [n, (t) => {
       if (!takes) return n
@@ -688,6 +724,9 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
       return keyOf(n, t, reads)
     }]
   }), (t, key) => {
+    // (a model's is one tall from its foot, whatever its box)
+    const model = mods.get(key)?.solid
+    if (model) { const s = t.size ? [t.size[0], t.size[1], t.size[2]] : [1, 1, 1], drop = standsMid(t) ? -0.5 : 0, k = key + '@' + s.join() + drop; let o = solidTris.get(k); if (!o) { o = new Float32Array(model.length); for (let i = 0; i < o.length; i += 3) { o[i] = (model[i] * s[1]) / (s[0] || 1); o[i + 1] = model[i + 1] + drop; o[i + 2] = (model[i + 2] * s[1]) / (s[2] || 1) } solidTris.set(k, o) } return o }
     let tri = solidTris.get(key)
     if (tri !== undefined) return tri
     const name = key.split('|')[0], mod = mods.get(name)
@@ -819,9 +858,9 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     boneN += BONE_FLOATS
   }
   // a skeleton of the game's own, once a picture for each thing that has one
-  function addRig(t, slot) {
+  function addRig(t, slot, own) {
     if (slotData[slot * slotSize + 20] >= 0) return
-    const R = rigOfThing(t), n = R && t.at ? rigFloats(R) : 0
+    const R = own || rigOfThing(t), n = R && t.at ? rigFloats(R) : 0
     if (!n) return
     while (boneN + n > boneData.length) { const b = new Float32Array(boneData.length * 2); b.set(boneData); boneData = b }
     bonesOfRig(t, R, time.now, boneData, boneN)
@@ -860,6 +899,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
       if (lamps.length >= 64) break
     }
     device.queue.writeBuffer(lampBuf, 0, new Float32Array(lamps.flat().concat([0, 0, 0, 0, 0, 0, 0, 0]).slice(0, 520)))
+    device.queue.writeBuffer(lampBuf, 135 * 16, new Float32Array([canvasEl.clientWidth || 1, canvasEl.clientHeight || 1, 0, 0]))
     return { sun, lamps: lamps.length }
   }
 
@@ -872,13 +912,29 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
   // render scale: ?scale=0.5 draws at half resolution (slow GPUs, phones)
   const renderScale = Math.min(2, Math.max(0.25, Number(new URLSearchParams(location.search).get('scale')) || 1))
 
+  // how many bytes a row of a storage buffer takes, by the type its declaration names
+  const rowBytes = (name) => {
+    const el = /array\s*<\s*(.+?)\s*(?:,\s*\d+\s*)?>\s*;?\s*$/.exec(pool.get(name)?.text || '')?.[1]
+    const of = (t) => { // [bytes, alignment]
+      let m = /^(?:f32|i32|u32|atomic<.*>)$/.exec(t); if (m) return [4, 4]
+      m = /^vec([234])/.exec(t); if (m) return [m[1] * 4, m[1] === '2' ? 8 : 16]
+      m = /^mat([234])x([234])/.exec(t); if (m) return [m[1] * (m[2] === '2' ? 8 : 16), m[2] === '2' ? 8 : 16]
+      m = /^array\s*<\s*(.+)\s*,\s*(\d+)\w?\s*>$/.exec(t); if (m) { const [b, a] = of(m[1].trim()); return [Math.ceil(b / a) * a * m[2], a] }
+      const s = pool.get(t); if (!s) return [16, 16]
+      let at = 0, al = 4; for (const f of structFields(s.text)) { const [b, a] = of(f.type); at = Math.ceil(at / a) * a + b; al = Math.max(al, a) }
+      return [Math.ceil(at / al) * al, al]
+    }
+    if (!el) return 16
+    const [b, a] = of(el); return Math.ceil(b / a) * a
+  }
+  const fineFor = (mod) => { const r = mod.detailRange; return Array.isArray(r) ? Math.min(r[1] ?? 1, Math.max(r[0] ?? 0, detail)) : detail }
   function instancesOf(mod, t) {
     const I = mod.instances
     if (I == null) return 1
     if (typeof I === 'number') return I
-    if (typeof I === 'function') { try { return Math.max(0, Math.floor(I(detail))) } catch { return 1 } }
+    if (typeof I === 'function') { try { return Math.max(0, Math.floor(I(fineFor(mod)))) } catch { return 1 } }
     if (typeof I === 'string') {
-      for (const [, m] of all) { const b = m.buffers?.[I]; if (b) { const d = typeof b === 'function' ? null : b; return d ? Math.floor(d.length / 4) : 1 } }
+      for (const [, m] of all) { const b = m.buffers?.[I]; if (b) { const d = typeof b === 'function' ? null : b; return d ? Math.floor(d.byteLength / rowBytes(I)) : 1 } }
       const [p, f] = I.split('_'); const v = t?.[p]?.[f]; return Math.max(0, Math.floor(Number(v) || 0))
     }
     return 1
@@ -898,6 +954,18 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     if (slow > 20) { dyn = Math.max(floor, dyn * 0.88); slow = 0 }
     else if (quick > 180) { dyn = Math.min(Math.min(2, devicePixelRatio), dyn * 1.06); quick = 0 }
   }
+  // the ray from the eye through a place on the glass (css pixels): where it starts and the way it goes
+  let looks = null
+  function rayAt(x, y) {
+    if (!looks) return null
+    const u = (x / (canvasEl.clientWidth || 1)) * 2 - 1, v = 1 - (y / (canvasEl.clientHeight || 1)) * 2, m = looks.inv
+    const un = (z) => { const o = [0, 1, 2, 3].map((r) => m[r] * u + m[4 + r] * v + m[8 + r] * z + m[12 + r]); return [o[0] / o[3], o[1] / o[3], o[2] / o[3]] }
+    if (looks.flat) { const p = un(0.5); return { space: looks.space, origin: p, direction: looks.fw } }
+    const p = un(0.9), d = [p[0] - looks.at[0], p[1] - looks.at[1], p[2] - looks.at[2]], l = Math.hypot(...d) || 1
+    return { space: looks.space, origin: looks.at, direction: d.map((q) => q / l) }
+  }
+  // a thing whose file says pointerEvents "none" is not what a pointer is on
+  const unpointed = (t) => { let shown = false; for (const p of t.__props || []) { const m = mods.get(p); if (m && ('mesh' in m || 'vertexCount' in m || 'model' in m)) { if (m.pointerEvents !== 'none') return false; shown = true } } return shown }
   function frame(me) {
     pace(); stats.scale = +dyn.toFixed(2)
     const sc = fixedScale ? devicePixelRatio * renderScale : dyn
@@ -916,8 +984,12 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     // a free camera for inspecting a port: __porterCam = [space, x, y, z, yaw, pitch]
     const fc = globalThis.__porterCam
     if (Array.isArray(fc)) { space = fc[0]; at = [fc[1], fc[2], fc[3]]; rot = [fc[5] || 0, fc[4] || 0, 0] }
-    const fov = typeof camT?.camera === 'number' && camT.camera > 0.05 ? camT.camera : 1.1
-    const { vp, inv, R } = viewProj(at, rot, fov, w / h)
+    // a camera of 0 sees no depth: its picture holds its size, whole, whatever the glass's shape
+    const flat = !Array.isArray(fc) && camT?.camera === 0
+    const fov = flat ? 0 : typeof camT?.camera === 'number' && camT.camera > 0.05 ? camT.camera : 1.1
+    const tall = flat ? Math.max(1e-3, camT.size?.[1] ?? 1, (camT.size?.[0] ?? 0) / (w / h)) : 0
+    const { vp, inv, R } = viewProj(at, rot, fov, w / h, tall)
+    stats.flat = tall
     const L = lights(space)
     fillThings()
     boneN = 0
@@ -936,6 +1008,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     ci[68] = Math.round(at[0] / 64) * 64; ci[69] = Math.round(at[1] / 64) * 64; ci[70] = Math.round(at[2] / 64) * 64; cu[71] = camSlot
     device.queue.writeBuffer(camBuf, 0, cam)
 
+    looks = { at, space, inv, flat, fw: [-R[2], -R[6], -R[10]] }
     // gather draws
     const opaque = [], blended = []
     let things = 0
@@ -948,10 +1021,12 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     // a player's own person is not drawn to an eye that stands in it (first person); a game's own art that asks
     // about the eye itself settles that itself
     const within = (t, p) => { const a = t.at, z = t.size; return a && typeof a[0] !== 'object' && z && Math.hypot(p[0] - a[1], p[2] - a[3]) < Math.max(z[0], z[2]) * 0.6 && Math.abs(p[1] - a[2]) < z[1] * 0.55 }
+    const flatOut = (t, r) => { const a = t.at, d = [a[1] - at[0], a[2] - at[1], a[3] - at[2]]; return Math.abs(d[0] * rt[0] + d[1] * rt[1] + d[2] * rt[2]) > (tall * w) / h / 2 + r || Math.abs(d[0] * upv[0] + d[1] * upv[1] + d[2] * upv[2]) > tall / 2 + r }
     const unseen = (t) => {
       const a = t.at
       if (!a || typeof a[0] === 'object' || typeof a[1] !== 'number') return false
       const sz = t.size, r = (Array.isArray(sz) ? Math.hypot(sz[0] || 1, sz[1] || 1, sz[2] || 1) : 2) * 0.75 + 2.5
+      if (flat) return flatOut(t, r)
       const d = [a[1] - at[0], a[2] - at[1], a[3] - at[2]]
       if (d[0] * fw[0] + d[1] * fw[1] + d[2] * fw[2] < -r) return true
       for (const n of sides) if (d[0] * n[0] + d[1] * n[1] + d[2] * n[2] > r) return true
@@ -960,10 +1035,13 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     // a thing that is not a person: out of sight (with room to spare for a shape that leaves its box) or
     // under a pixel across, it is not drawn (-1); else how finely it is made, by its size on the glass
     const pxPerRad = h / 2 / ty
-    const lodOf = (t) => {
+    const lodOf = (t, mod) => {
       const a = t.at
       if (!a || typeof a[0] === 'object' || typeof a[1] !== 'number') return 0
-      const sz = t.size, r = Array.isArray(sz) ? Math.hypot(sz[0] || 1, sz[1] || 1, sz[2] || 1) / 2 : 1
+      const sz = t.size, B = mod?.bounds, own = Array.isArray(sz) ? Math.hypot(sz[0] || 1, sz[1] || 1, sz[2] || 1) / 2 : 1
+      // (what a file says its corners reach, where that is further than the thing's own box)
+      const r = Math.max(own, typeof B === 'number' ? B / 2 : Array.isArray(B) ? Math.hypot(B[0] || 0, B[1] || 0, B[2] || 0) / 2 : 0)
+      if (flat) return flatOut(t, r * 1.5) ? -1 : 0
       const d = [a[1] - at[0], a[2] - at[1], a[3] - at[2]], far = Math.hypot(d[0], d[1], d[2])
       if (far <= r * 1.5 + 2) return 0
       const room = r * 1.5 + 5
@@ -976,6 +1054,12 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     for (const [name, mod] of drawn) {
       const part = parts.get(name)
       if (!part) continue
+      if (name === EMIT) {
+        const n = fillEmit(space, at, (t) => (t.color ? oklch(t.color[0], t.color[1], t.color[2]) : [1, 1, 1]))
+        if (n) { gpuWrite(emitRows, 0, n.rows * 20); const first = inst.n / 2; for (let i = 0; i < n.puffs; i++) pushInst(0xffffffff, i); blended.push([part, { count: 6, buf: null }, first, n.puffs]) }
+        continue
+      }
+      if (solo.has(name)) { const m = part.vertexCount ? { count: part.vertexCount, buf: null } : meshFor(name, mod, {}, part, 0); if (m) { const first = inst.n / 2, n = part.instances ? 1 : instancesOf(mod, {}) || 1; for (let i = 0; i < n; i++) pushInst(0xffffffff, i); (part.blend ? blended : opaque).push([part, m, first, inst.n / 2 - first]) } continue }
       const groups = new Map()
       for (const t of having(name)) {
         if (mod.schema === 'bool' && !t[name]) continue
@@ -988,11 +1072,11 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
         let m
         if (part.vertexCount) m = { count: part.vertexCount, buf: null }
         else {
-          const lod = lodOf(t)
+          const lod = lodOf(t, mod)
           if (lod < 0) continue
           m = meshFor(name, mod, t, part, lod); if (!m) continue; if (m.who) addBones(t, rigOf(t), slotOf.get(t.__raw || t))
         }
-        if (RIGS.size && !m.who) addRig(t, slotOf.get(t.__raw || t))
+        if ((RIGS.size || mod.modelRig) && !m.who) addRig(t, slotOf.get(t.__raw || t), mod.modelRig === true ? STILL_RIG : mod.modelRig)
         let g = groups.get(m)
         if (!g) groups.set(m, (g = []))
         g.push([t, n])
@@ -1000,6 +1084,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
       }
       for (const [m, list] of groups) {
         const first = inst.n / 2
+        // (seen flat, what blends goes down by how near each thing is, whichever file draws it)
+        if (flat && part.blend) { for (const [t, n] of list) { const s = slotOf.get(t.__raw || t), f = inst.n / 2, a = t.at; for (let i = 0; i < n; i++) pushInst(s, i); const it = [part, m, f, n]; it.near = a ? a[1] * fw[0] + a[2] * fw[1] + a[3] * fw[2] : 0; blended.push(it) } continue }
         for (const [t, n] of list) { const s = slotOf.get(t.__raw || t); for (let i = 0; i < n; i++) pushInst(s, i) }
         ;(part.blend ? blended : opaque).push([part, m, first, inst.n / 2 - first])
       }
@@ -1020,6 +1106,23 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     }
     if (scattered) for (const [m, places, n] of scattered.gather(space, at, sides, fw, Math.min(1, detail))) { const first = inst.n / 2; for (let i = 0; i < n; i++) pushInst(0xffffffff, i); opaque.push([scatterPart, m, first, n, places]) }
     if (worn.length) placeWorn()
+    if (flat) blended.sort((x, y) => (y.near ?? 0) - (x.near ?? 0))
+    // things on the glass itself: in no place (0), the furthest up last
+    const onGlass = []
+    for (const [name, part] of glass) {
+      const mod = mods.get(name)
+      if (solo.has(name)) { const m = part.vertexCount ? { count: part.vertexCount, buf: null } : meshFor(name, mod, {}, part, 0); if (m) { const first = inst.n / 2, n = instancesOf(mod, {}); for (let i = 0; i < n; i++) pushInst(0xffffffff, i); onGlass.push([0, part, m, first, n]) } continue }
+      if (!('schema' in mod)) continue
+      for (const t of having(name)) {
+        if ((mod.schema === 'bool' && !t[name]) || (t.at && t.at[0] !== 0)) continue
+        const m = part.vertexCount ? { count: part.vertexCount, buf: null } : meshFor(name, mod, t, part, 0), n = instancesOf(mod, t)
+        if (!m || !n) continue
+        const s = slotOf.get(t.__raw || t), first = inst.n / 2
+        for (let i = 0; i < n; i++) pushInst(s, i)
+        onGlass.push([t.at?.[3] || 0, part, m, first, n])
+      }
+    }
+    onGlass.sort((x, y) => x[0] - y[0])
     if (/[?&]gpudebug\b/.test(globalThis.location?.search || '')) stats.wearers = [...new Set(worn.map(([t]) => t.deckkit?.wearer).filter(Boolean))].map((w) => { const o = slotOf.get(w.__raw || w); return { slot: o, base: slotData[o * slotSize + 20], player: !!w.player, at: [w.at[1], w.at[3]].map((x) => +(+x).toFixed(1)) } }); stats.bones = worn.length ? (() => { const par = worn[0][2]; const b = slotData[slotOf.get(par.__raw || par) * slotSize + 20]; return b >= 0 ? Array.from({ length: 18 }, (_, i) => Array.from(boneData.slice(b * 4 + i * 8, b * 4 + i * 8 + 8)).map((x) => +x.toFixed(2))) : b })() : null; stats.worn = worn.filter(([, , par]) => par.player).slice(0, 14).map(([t, o, par]) => { const p = slotOf.get(par.__raw || par) * slotSize; return { bone: t.bone, part: t.deckkit?.part, base: slotData[p + 20], parent: [slotData[p + 1], slotData[p + 2], slotData[p + 3]].map((x) => +x.toFixed(2)), at: [slotData[o + 1], slotData[o + 2], slotData[o + 3]].map((x) => +x.toFixed(2)), rot: [slotData[o + 7], slotData[o + 8], slotData[o + 9]].map((x) => +x.toFixed(2)) } })
     uploadThings()
     const bytes = inst.n * 4
@@ -1033,31 +1136,47 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, onE
     })
     pass.setBindGroup(0, bind0)
     let cur = null
-    for (const [part, m, first, n, places] of [...opaque, ...blended]) {
+    // the sky behind what is solid, before what is seen through (it writes no depth, and the sky would cover it)
+    const drawSky = () => { if (skyPart) { pass.setPipeline(skyPart.pipeline); pass.setBindGroup(1, skyPart.group1); pass.draw(3); cur = null } }
+    if (!blended.length) blended.push(null)
+    let skied = false
+    for (const it of [...opaque, ...blended]) {
+      if (!skied && it === blended[0]) { drawSky(); skied = true }
+      if (!it) continue
+      const [part, m, first, n, places] = it
       if (cur !== part) { pass.setPipeline(part.pipeline); pass.setBindGroup(1, part.group1); cur = part }
       pass.setVertexBuffer(0, m.buf || zeroBuf)
       if (places) { pass.setVertexBuffer(1, instBuf, first * 8, n * 8); pass.setVertexBuffer(2, places); pass.draw(m.count, n); continue }
       pass.setVertexBuffer(1, instBuf)
       if (m.index) { pass.setIndexBuffer(m.index, m.indexFormat); pass.drawIndexed(m.count, n, 0, 0, first) } else pass.draw(m.count, n, 0, first)
     }
-    if (skyPart) { pass.setPipeline(skyPart.pipeline); pass.setBindGroup(1, skyPart.group1); pass.draw(3) }
+    if (blended[0] === null) blended.length = 0
     pass.end()
     if (postPart) {
       if (!hdrGroup) hdrGroup = device.createBindGroup({ layout: postPart.g2l, entries: [{ binding: 0, resource: hdr.createView() }] })
       const p2 = encd.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }] })
       p2.setPipeline(postPart.pipeline); p2.setBindGroup(0, bind0); p2.setBindGroup(1, postPart.group1); p2.setBindGroup(2, hdrGroup); p2.draw(3); p2.end()
     }
+    if (onGlass.length) {
+      const p3 = encd.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: postPart ? 'load' : 'clear', storeOp: 'store' }] })
+      p3.setBindGroup(0, bind0)
+      for (const [, part, m, first, n] of onGlass) {
+        p3.setPipeline(part.pipeline); p3.setBindGroup(1, part.group1); p3.setVertexBuffer(0, m.buf || zeroBuf); p3.setVertexBuffer(1, instBuf)
+        if (m.index) { p3.setIndexBuffer(m.index, m.indexFormat); p3.drawIndexed(m.count, n, 0, 0, first) } else p3.draw(m.count, n, 0, first)
+      }
+      p3.end()
+    }
     const skyRead = gatherSky(encd)
     device.queue.submit([encd.finish()])
     skyRead?.()
-    Object.assign(stats, { land: land3 ? [land3.count, land3.waiting] : 0, things, meshes: meshes.size, draws: opaque.length + blended.length, space, parts: [...parts.values()].filter(Boolean).length, fallbacks: [...parts.values()].filter((p) => p?.fallback).length, problems: problems.length, stubbed: [...stubbed] })
+    Object.assign(stats, { glass: [glass.size, onGlass.length], land: land3 ? [land3.count, land3.waiting] : 0, things, meshes: meshes.size, draws: opaque.length + blended.length, space, parts: [...parts.values()].filter(Boolean).length, fallbacks: [...parts.values()].filter((p) => p?.fallback).length, problems: problems.length, stubbed: [...stubbed] })
   }
   const zeroBuf = device.createBuffer({ size: 256, usage: GPUBufferUsage.VERTEX })
   await Promise.all([ready, landReady, scatterReady, fsReady])
   // (for looking into: what meshes are kept, by key, and how many corners each)
   const kept = () => [...meshes].map(([k, m]) => [k.slice(0, 300), m ? m.count : 0])
   const solidBytes = () => { let n = 0; for (const a of solidTris.values()) n += a?.byteLength || 0; return n }
-  return { frame, stats, problems, device, kept, readsOf, solidBytes }
+  return { frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
 }
 
 function num(v) { return typeof v === 'number' ? v : typeof v === 'boolean' ? +v : Number(v) || 0 }
@@ -1082,13 +1201,14 @@ function saidAs(e, code) {
   return e.message
 }
 
-function viewProj(at, rot, fov, aspect) {
+function viewProj(at, rot, fov, aspect, tall = 0) {
   const R = rotYXZ(rot[0], rot[1], rot[2])
   const rx = [R[0], R[4], R[8]], uy = [R[1], R[5], R[9]], bz = [R[2], R[6], R[10]]
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
   const V = [rx[0], rx[1], rx[2], -dot(rx, at), uy[0], uy[1], uy[2], -dot(uy, at), bz[0], bz[1], bz[2], -dot(bz, at), 0, 0, 0, 1]
   const near = 0.05, far = 9000, f = 1 / Math.tan(fov / 2)
   const P = [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, far / (near - far), (near * far) / (near - far), 0, 0, -1, 0]
+  if (tall) { const deep = 2000; P.splice(0, 16, 2 / (tall * aspect), 0, 0, 0, 0, 2 / tall, 0, 0, 0, 0, -1 / (2 * deep), 0.5, 0, 0, 0, 1) }
   const M = mul4(P, V)
   return { vp: colMajor(M), inv: colMajor(invert4(M)), R }
 }

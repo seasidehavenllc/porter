@@ -125,7 +125,7 @@ export function createEngine(platform = {}) {
       } catch (e) { record(name + '.js (load)', e) }
     }
     engine.landMod = engine.mods.get('land/ground')
-    setLand(engine.landMod)
+    setLand(engine.landMod, listed.includes('lib/land'))
     // the library's own tools and properties, the porter's versions: water, weather, joints, doorways
     for (const [name, load] of library) {
       try {

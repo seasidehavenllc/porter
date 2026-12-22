@@ -130,7 +130,8 @@ fn rotate(v: vec3f, k: Thing) -> vec3f {
   let cx = cos(x); let sx = sin(x); p = vec3f(p.x, p.y * cx - p.z * sx, p.y * sx + p.z * cx);
   let cy = cos(y); let sy = sin(y); return vec3f(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy);
 }
-fn toWorld(p: vec3f, k: Thing) -> vec3f { return rotate(p * vec3f(size_x(k), size_y(k), size_z(k)), k) + vec3f(at_x(k), at_y(k), at_z(k)); }
+// (a file drawn once is of no thing: its places are meters)
+fn toWorld(p: vec3f, k: Thing) -> vec3f { if (k.slot == 0xffffffffu) { return p; } return rotate(p * vec3f(size_x(k), size_y(k), size_z(k)), k) + vec3f(at_x(k), at_y(k), at_z(k)); }
 fn worldNormal(n: vec3f, k: Thing) -> vec3f { return normalize(rotate(n / max(abs(vec3f(size_x(k), size_y(k), size_z(k))), vec3f(1e-6)), k)); }
 fn hash(a: u32, b: u32) -> vec4f {
   var v = vec4u(a, b, a ^ 0x9e3779b9u, b + 0x7f4a7c15u) * 1664525u + 1013904223u;
@@ -141,7 +142,7 @@ fn hash(a: u32, b: u32) -> vec4f {
 }
 fn quad(i: u32) -> vec2f { let c = array<vec2f, 6>(vec2f(0., 0.), vec2f(1., 0.), vec2f(1., 1.), vec2f(0., 0.), vec2f(1., 1.), vec2f(0., 1.)); return c[i % 6u]; }
 fn fullscreen(i: u32) -> vec4f { let c = array<vec2f, 3>(vec2f(-1., -1.), vec2f(3., -1.), vec2f(-1., 3.)); return vec4f(c[i % 3u], 0., 1.); }
-fn pixels(length: f32, at: vec3f) -> f32 { return length * camera.resolution.y / (2. * tan(camera.fov * .5) * max(distance(at, camera.at), 1e-3)); }
+fn pixels(length: f32, at: vec3f) -> f32 { if (camera.fov <= 0.) { return length * camera.resolution.y * abs(camera.matrix[0][0] * camera.right.x + camera.matrix[1][0] * camera.right.y + camera.matrix[2][0] * camera.right.z) * .5 * camera.resolution.x / camera.resolution.y; } return length * camera.resolution.y / (2. * tan(camera.fov * .5) * max(distance(at, camera.at), 1e-3)); }
 fn hidden(at: vec3f) -> bool { return false; }
 fn fogged(color: vec3f, at: vec3f) -> vec3f { return color; }
 fn scene(uv: vec2f) -> vec4f { return vec4f(0.); }
@@ -209,9 +210,9 @@ fn bonedNormal(n: vec3f, bone: u32, k: Thing) -> vec3f { return motionSkin(vec3f
 fn skinned(p: vec3f, b: vec4u, w: vec4f, k: Thing) -> vec3f { return motionSkin(p, vec3f(0., 1., 0.), b, w, k).at; }
 fn skinnedNormal(n: vec3f, b: vec4u, w: vec4f, k: Thing) -> vec3f { return motionSkin(vec3f(0.), n, b, w, k).normal; }
 fn faceNormal(n: vec3f) { }
+fn outGlass_(c: vec3f) -> vec3f { let x = clamp(c, vec3f(0.), vec3f(1.)); return select(1.055 * pow(x, vec3f(1. / 2.4)) - .055, x * 12.92, x <= vec3f(.0031308)); }
 fn srgbIn_(c: vec3f) -> vec3f { return pow(max(c, vec3f(0.)), vec3f(2.2)); }
-fn faceView_(n: vec3f, at: vec3f) -> vec3f { let m = normalize(n); return select(-m, m, dot(m, camera.at - at) >= 0.); }
-fn meshTexel_(raw: u32, uv: vec2f) -> vec4f { return vec4f(1.); }
+fn faceView_(n: vec3f, at: vec3f) -> vec3f { let m = normalize(n); return select(-m, m, dot(m, select(camera.at - at, -camera.forward, camera.fov <= 0.)) >= 0.); }
 // a store surface, laid on in world space from three sides, every 'meters'; no derivatives, so it
 // can be read anywhere in a fragment: its level comes from the distance
 struct Surface { color: vec3f, normal: vec3f, roughness: f32, metalness: f32, height: f32 }
@@ -301,9 +302,11 @@ export function closure(seedText, pool) {
 // ---- one file's module ---------------------------------------------------------------------------
 // layout: [{ name, format }] the vertex attributes after `at`; info: { vertexCount, hasThirdParam }
 // placed: each instance has a place of its own, three vec4s at locations 12 to 14, read as place0_, place1_, place2_
-export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn = '', placed = false }) {
+export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn = '', placed = false, screen = false }) {
   const own = new Map()
   for (const it of topLevel(shaderText + '\n' + extraOwn)) if (OWN.has(it.name) && !own.has(it.name)) own.set(it.name, it)
+  // (on the glass itself: its overlay is its pixel, and places are pixels from the top left)
+  if (screen) { const o = own.get('overlay'); own.set('fragment', { ...o, name: 'fragment', text: o.text.replace(/\bfn\s+overlay\b/, 'fn fragment') }); own.delete('overlay') }
   // VertexOutput, augmented with what the contract gives every fragment
   let voText = own.get('VertexOutput')?.text || 'struct VertexOutput { at: vec3f }'
   const userFields = structFields(voText)
@@ -363,7 +366,7 @@ export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn 
   var v: VertexInput; ${vbody} v.vertexIndex = vi; ${layout.map((a, i) => `v.${a.name} = a${i};`).join(' ')}
   let k = Thing(inst.x);
   ${callV}
-  var o: IO_; o.pos_ = camera.matrix * vec4f(c.at, 1.); ${toIO.join(' ')} o.thing_ = inst.x; o.inst_ = inst.y;
+  var o: IO_; o.pos_ = ${screen ? 'vec4f(c.at.x / lamps_[135].x * 2. - 1., 1. - c.at.y / lamps_[135].y * 2., .5, 1.)' : 'camera.matrix * vec4f(c.at, 1.)'}; ${toIO.join(' ')} o.thing_ = inst.x; o.inst_ = inst.y;
   return o;
 }`
   const ret = fSig?.ret || ''
@@ -378,9 +381,10 @@ export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn 
   ${own.get('keep') ? 'if (!keep(c)) { discard; }' : ''}
   ${fragOut}
 }`
+  const encode = screen ? fs.replace(fragOut, /^vec3f?$|^vec3<f32>$/.test(ret) ? 'let g_ = vec4f(fragment(c), 1.); return vec4f(outGlass_(g_.rgb), g_.a);' : 'let g_ = fragment(c); return vec4f(outGlass_(g_.rgb), g_.a);') : fs
   // the shared declarations it reaches, lit and Painted_ included
-  const deps = closure([VI, VO, ownText, vs, fs].join('\n'), pool)
-  const code = [PRELUDE, placed ? 'var<private> place0_: vec4f; var<private> place1_: vec4f; var<private> place2_: vec4f;' : '', VI, VO, deps.map((d) => d.text).join('\n'), ownText, IO, vs, fs].join('\n')
+  const deps = closure([VI, VO, ownText, vs, encode].join('\n'), pool)
+  const code = [PRELUDE, placed ? 'var<private> place0_: vec4f; var<private> place1_: vec4f; var<private> place2_: vec4f;' : '', VI, VO, deps.map((d) => d.text).join('\n'), ownText, IO, vs, encode].join('\n')
   return { code, vars: deps.filter((d) => d.kind === 'var').map((d) => d.name), voFields: userFields }
 }
 

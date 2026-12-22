@@ -4,10 +4,22 @@ import path from 'node:path'
 import { boot } from '../runtime/headless.js'
 const root = path.resolve(process.argv[2])
 const KEEP = new Set('const let var if else for of in return new null undefined true false this function typeof await async export import from Math Object Array Float32Array Uint8Array time me room having spawn gpu files page canvas pointer mainCamera Worker document window navigator globalThis self'.split(' '))
-function masked(file, line) {
+function masked(file, line, at = 0) {
   const src = fs.readFileSync(file, 'utf8'), names = new Set(KEEP)
   for (const m of src.matchAll(/import\s+([^'"]+?)\s+from\s+['"](lib\/[^'"]+)['"]/g)) for (const n of m[1].matchAll(/[\w$]+/g)) names.add(n[0])
-  return (src.split('\n')[line - 1] || '').trim().slice(0, 400).replace(/\/\/.*$/, '').replace(/(['"`])(?:(?!\1).)*\1/g, "''").replace(/(\.?)([A-Za-z_$][\w$]*)/g, (m, dot, n) => (dot || names.has(n) ? m : '_')).slice(0, 220)
+  return (src.split('\n')[line - 1] || '').slice(at).trim().slice(0, 400).replace(/\/\/.*$/, '').replace(/(['"`])(?:(?!\1).)*\1/g, "''").replace(/(\.?)([A-Za-z_$][\w$]*)/g, (m, dot, n) => (dot || names.has(n) ? m : '_')).slice(0, 220)
+}
+// where the names in that line came from: each one's last declaration over it, masked the same
+function origins(file, line) {
+  const lines = fs.readFileSync(file, 'utf8').split('\n'), here = (lines[line - 1] || '').slice(0, 400), seen = new Set(), o = []
+  for (const m of here.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)/g)) {
+    if (KEEP.has(m[1]) || seen.has(m[1])) continue
+    seen.add(m[1])
+    const re = new RegExp('(?:const|let|var|,)\\s*' + m[1].replace(/\$/g, '\\$') + '\\s*=(?![=>])|(?:function\\s*[\\w$]*\\s*|=\\s*)\\([^)]*\\b' + m[1].replace(/\$/g, '\\$') + '\\b[^)]*\\)|(?:import|const|let)\\s*\\{[^}]*\\b' + m[1].replace(/\$/g, '\\$') + '\\b')
+    for (let i = line - 1; i >= Math.max(0, line - 400); i--) if (re.test(lines[i])) { const at = re.exec(lines[i]).index, t = masked(file, i + 1, at); if (t && !o.includes(t)) o.push(t); break }
+    if (o.length > 3) break
+  }
+  return o.map((t) => ' <= ' + t.slice(0, 130)).join('')
 }
 const out = new Set()
 const tell = (where, e) => {
@@ -15,7 +27,7 @@ const tell = (where, e) => {
   const g = mine.find((m) => m[1].startsWith(root + '/')), first = mine[0]
   const engine = first && !first[1].startsWith(root) ? ' in ' + path.basename(first[1]) + ':' + first[2] : ''
   const msg = String(e?.message || e).replace(/'[^']*'/g, (m) => (/reading|export named/.test(String(e?.message)) ? m : "''")).replace(/^[\w$.()[\]]+(?= is not)/, (m) => '…' + (/\.[\w$]+$/.exec(m)?.[0] || (/^(on|post|import|self|Audio|Offscreen|URL|Worker|fetch|document|window|local|world)/.test(m) ? m : ''))).slice(0, 140)
-  out.add(`${msg}${engine}${g ? ' :: ' + masked(g[1], +g[2]) : ' :: ' + (/library|physics|save|net/.test(where) ? where : 'no line')}`)
+  out.add(`${msg}${engine}${g ? ' :: ' + masked(g[1], +g[2]) + origins(g[1], +g[2]) : ' :: ' + (/library|physics|save|net/.test(where) ? where : 'no line')}`)
 }
 const { engine } = await boot(root, { seconds: +process.argv[3] || 4, quiet: true, onError: tell })
 for (const l of out) console.log('ERR ' + l)

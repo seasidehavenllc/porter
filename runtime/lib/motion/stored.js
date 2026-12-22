@@ -1,10 +1,26 @@
-// lib/motion/stored, the porter's own: a stored model's own clips. stored(model): { clips, morphs, motion(clip) }
+// lib/motion/stored, the porter's own: a stored model's own bones and clips.
+// R = stored(path): R.motion(name) for play(), R itself for motion(R, ...), R.bones.Head, .clips .morphs
 import { modelOf } from '../../models.js'
-import { motion } from '../motion.js'
+const kept = new Map()
 export function stored(path) {
-  const m = modelOf(path)
-  const R = { path, id: 'model:' + path, get clips() { return m.clips.map((c) => c.name) }, get morphs() { return [] }, get bones() { return m.bones },
-    motion(name) { const id = String(name ?? ''); return (R.made ||= new Map()).get(id) || (R.made.set(id, { ...motion(R, id, 1, () => {}, { loop: true }), stored: path, clipName: id }), R.made.get(id)) } }
+  path = String(path?.model || path)
+  let R = kept.get(path)
+  if (R) return R
+  const made = new Map(), M = () => modelOf(path)
+  R = {
+    path, id: 'model:' + path, name: 'model:' + path,
+    get bones() { return M().bones }, get names() { return M().rig?.names || [] }, get clips() { return M().clips.map((c) => c.name) }, morphs: [],
+    motion(name) {
+      const said = String(name ?? '')
+      if (made.has(said)) return made.get(said)
+      const find = () => { const c = M().clips; return c.find((x) => x.name === said) || c.find((x) => x.name.toLowerCase() === said.toLowerCase()) || c.find((x) => x.name.toLowerCase().includes(said.toLowerCase())) }
+      const clip = { skeleton: R, name: said, loop: true, marks: null, get seconds() { return find()?.seconds || 1 }, pose(p, t) { find()?.pose(p, t) } }
+      made.set(said, clip)
+      return clip
+    },
+  }
+  kept.set(path, R)
   return R
 }
+// (a face's own shapes are not made yet)
 export function morph() {}

@@ -52,7 +52,7 @@ export async function makeTexture(device, spec, onError) {
       if (!cuts.length) cuts.push([P, 0, 0])
       const sw = w, sh = h, most = Math.min(4096, device.limits.maxTextureDimension2D), k = Math.min(1, most / Math.max(w, h))
       w = Math.max(1, Math.floor(w * k)); h = Math.max(1, Math.floor(h * k))
-      const n = Math.min(cuts.length, device.limits.maxTextureArrayLayers), photos = typeof list[0] === 'string'
+      const n = Math.min(cuts.length, device.limits.maxTextureArrayLayers), photos = typeof list[0] === 'string' || spec.mips
       const levels = photos ? Math.floor(Math.log2(Math.max(w, h))) + 1 : 1
       const format = /^(rgba8unorm|bgra8unorm)(-srgb)?$|^rgba16float$/.test(spec.format || '') ? spec.format : 'rgba8unorm'
       const tex = device.createTexture({ size: [w, h, n], format, mipLevelCount: levels, usage: usage | U.RENDER_ATTACHMENT })

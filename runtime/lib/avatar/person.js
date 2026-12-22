@@ -143,7 +143,7 @@ export function rolled(n = 0) {
   const tones = ['#f1c7a5', '#d59869', '#a87350', '#7b4a2e', '#5a3420']
   const pick = (a, k) => a[Math.floor(r(k) * a.length)]
   return JSON.stringify({
-    skin: { tone: pick(tones, 1) }, hair: { tone: pick(['#1c140f', '#3b2416', '#7a5a33', '#c9a06a', '#222'], 2) },
+    body: { tall: 1.7 }, face: { eyes: {}, brows: {}, mouth: {}, nose: {} }, also: [], hide: [], skin: { tone: pick(tones, 1) }, hair: { tone: pick(['#1c140f', '#3b2416', '#7a5a33', '#c9a06a', '#222'], 2) },
     wear: [{ kind: 'top', tone: pick(['#2d5c8a', '#8a2d3c', '#3c6e47', '#6b5a2d', '#444c56'], 3), sleeve: r(4) > 0.5 ? 'long' : 'short' }, { kind: 'legs', tone: pick(['#25303d', '#4a3c2c', '#2f2f35'], 5) }, { kind: 'shoes', tone: '#151519' }],
   })
 }

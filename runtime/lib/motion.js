@@ -93,6 +93,7 @@ export function poseOf(t, now = time.now) {
       turn(b, x = 0, y = 0, z = 0) { const e = entry(b); e.turn = e.turn ? [e.turn[0] + x, e.turn[1] + y, e.turn[2] + z] : [x, y, z] },
       move(b, x = 0, y = 0, z = 0) { const e = entry(b); e.move = e.move ? [e.move[0] + x, e.move[1] + y, e.move[2] + z] : [x, y, z] },
       scale() {},
+      swing(b, q) { entry(b).swing = q }, // (a stored clip's: a turn from rest as the whole body stands)
       ik(b, x = 0, y = 0, z = 0, k = 1) { reach.push({ bone: named?.[b] ?? b, at: [x, y, z], k: k ?? 1 }) },
       pole(b, x = 0, y = 0, z = 0) { poles.set(named?.[b] ?? b, [x, y, z]) },
       aim(b, x = 0, y = 0, z = 0, k = 1, face = false) { aims.push({ bone: named?.[b] ?? b, at: [x, y, z], k: k ?? 1, face }) },
@@ -112,6 +113,7 @@ export function poseOf(t, now = time.now) {
       if (e.turn) o.turn[i] += (e.turn[i] - o.turn[i]) * w
       if (e.move) o.move[i] += b === 'hips' ? e.move[i] * w : (e.move[i] - o.move[i]) * w
     }
+    if (e.swing) { const u = o.swing || [0, 0, 0, 1], d = u[0] * e.swing[0] + u[1] * e.swing[1] + u[2] * e.swing[2] + u[3] * e.swing[3] < 0 ? -1 : 1, q = u.map((v, i) => v + (e.swing[i] * d - v) * w), l = Math.hypot(...q) || 1; o.swing = q.map((v) => v / l) }
     out.set(b, o)
   }
   for (const [b, h] of s.held) { const o = out.get(b) || { turn: [0, 0, 0], move: [0, 0, 0] }; for (let i = 0; i < 3; i++) o.turn[i] += h[i] * h[3]; out.set(b, o) }

@@ -11,7 +11,9 @@ export const GRAVITY = 9.81
 let ready = false
 let land = null // a game's land/ground.js: column(x, z, space) -> the ground's height there
 let deep = null // the same land asked in three dimensions (./land.js); for a plain one the columns below serve
-export function setLand(mod) {
+let floored = true // no lib/land and no ground of its own: nothing underfoot (a flat game, a place in the sky)
+export function setLand(mod, asked = true) {
+  floored = asked || !!mod
   land = mod && typeof mod.column === 'function' ? mod : null
   deep = useLand(mod)
   deep?.onChange((space, lo, hi) => { // a dig or a build: the pieces it touches are made again when next stood on
@@ -114,7 +116,7 @@ function withLand(p) {
     return p
   }
   if (p.ground) return p
-  const made = land ? landColliders(p.world, p.space) : [p.world.createCollider(RAPIER.ColliderDesc.cuboid(2000, 0.5, 2000).setTranslation(0, -0.5, 0))]
+  const made = !floored ? [] : land ? landColliders(p.world, p.space) : [p.world.createCollider(RAPIER.ColliderDesc.cuboid(2000, 0.5, 2000).setTranslation(0, -0.5, 0))]
   p.ground = new Set(made.map((c) => c.handle))
   return p
 }

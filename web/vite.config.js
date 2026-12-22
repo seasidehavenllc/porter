@@ -1,5 +1,6 @@
 // The porter's web build. GAME=<folder of a Spawn game> picks the game.
 import { puts } from '../runtime/puts.js'
+import { storeNames } from '../src/assets.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -225,6 +226,13 @@ function game() {
         `export const keepWorld = ${JSON.stringify(keepsWorld(GAME, js))}`,
         // the porter's own version of each library tool the game lists (one it ejected runs as its own file)
         `export const libTools = [${libTools(GAME, js).map((n) => `[${JSON.stringify('lib/' + n)}, () => import(${JSON.stringify(path.join(LIB, n + '.js'))})]`).join(',\n')}]`,
+        // files another file of the game's imports: a mesh among them is that one's to place
+        `export const imported = ${JSON.stringify(importedFiles(GAME, js).map(rel))}`,
+        // whether anything here gives off fire, smoke, mist, dust or glow
+        `export const emits = ${[...js, ...yml].some((f) => fs.readFileSync(f, 'utf8').includes('fx/emit'))}`,
+        // whether a file asks what the pointer is on (a ray each picture, only for games that look)
+        `export const pointed = ${js.some((f) => /\bpointers?\b[\s\S]*\.(thing|origin|direction|at|instanceIndex)\b/.test(fs.readFileSync(f, 'utf8')))}`,
+        `export const models = ${JSON.stringify(storeNames(GAME).filter((n) => n.endsWith('.glb')))}`,
         `export const database = ${usesSql(js) ? `async () => { const [m, w] = await Promise.all([import('sql.js/dist/sql-wasm-browser.js'), import('sql.js/dist/sql-wasm-browser.wasm?url')]); return { initSqlJs: m.default || m, wasm: w.default, schema: ${JSON.stringify(fs.existsSync(path.join(GAME, 'database.sql')) ? fs.readFileSync(path.join(GAME, 'database.sql'), 'utf8') : '')} } }` : 'null'}`,
         `export const modules = [${js.map((f) => `[${JSON.stringify(rel(f))}, () => import(${JSON.stringify(f)})]`).join(',\n')}]`,
         // the ejected library files that carry a shader: what the renderer asks for a name nothing else gives
@@ -234,6 +242,12 @@ function game() {
       ].join('\n')
     },
   }
+}
+
+function importedFiles(root, js) {
+  const out = new Set()
+  for (const f of js) for (const m of fs.readFileSync(f, 'utf8').matchAll(/(?:from|import)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g)) { const at = path.resolve(path.dirname(f), m[1]); for (const c of [at, at + '.js', at + '.mjs']) if (js.includes(c)) out.add(c) }
+  return [...out]
 }
 
 const outDir = path.resolve(process.env.OUT || path.join(here, '../dist'))

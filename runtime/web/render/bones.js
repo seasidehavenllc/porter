@@ -251,11 +251,14 @@ function reaches(t, pose, P, Q, PAR, index, mid, size, turn, keeps) {
 // less than nothing: how many bones, so the shader knows it is not a person) and its turn from rest, then each
 // one's rest in the box.
 const lives = new WeakMap()
+export const standsMid = (t) => t['motion/move'] !== undefined || t['physics/body'] !== undefined || t.player != null
 let stepsAt = -1
 export const rigFloats = (R) => R.names.length * 12
 export function bonesOfRig(t, R, now, out, o) {
-  const a = t.at, s = t.size ? [t.size[0], t.size[1], t.size[2]] : [1, 1, 1], r = t.rotation, n = R.names.length
-  const mid = [a[1], a[2], a[3]], turn = r ? qeuler(r[0], r[1], r[2]) : [0, 0, 0, 1]
+  const a = t.at, z = t.size ? [t.size[0], t.size[1], t.size[2]] : [1, 1, 1], r = t.rotation, n = R.names.length
+  // (a model is its height every way, and stands with its foot where the thing is, or in the middle of a body that moves)
+  const s = R.upright ? [z[1], z[1], z[1]] : z
+  const mid = [a[1], a[2] - (R.upright && standsMid(t) ? z[1] / 2 : 0), a[3]], turn = r ? qeuler(r[0], r[1], r[2]) : [0, 0, 0, 1]
   const key = t.__raw || t
   let L = lives.get(key)
   if (!L || L.R !== R) lives.set(key, (L = { R, at: now, x: mid[0], z: mid[2], phase: 0, w: 0, f: 0, r: 0, speed: 0, lag: [], planted: [] }))
@@ -273,6 +276,7 @@ export function bonesOfRig(t, R, now, out, o) {
     P[b] = [O[0] + off[0], O[1] + off[1], O[2] + off[2]]
     let q = D
     if (e) { const c = rest[b], l = qeuler(e.turn[0], e.turn[1], e.turn[2]); q = qmul(D, qmul(qmul(c, l), [-c[0], -c[1], -c[2], c[3]])) }
+    if (e?.swing) q = qmul(q, e.swing)
     if (R.loose[b] > 0) { const was = L.lag[b]; q = L.lag[b] = was ? slerp(was, q, 1 - Math.exp(-dt / R.loose[b])) : q }
     Q[b] = q
   }

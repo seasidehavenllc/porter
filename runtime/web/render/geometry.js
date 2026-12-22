@@ -1,3 +1,5 @@
+import { finishes } from '../../finishes.js'
+import { modelCorners } from './modelpart.js'
 // The lib/mesh builder `g`, written from the reference's "modeling" section, plus the raw m.vertex path.
 // Every vertex is 20 floats: position 3, normal 3, color 4 (linear rgb, alpha), emissive 4 (linear rgb,
 // 1 when set), material 4 (roughness, metalness, uses-thing-color, has-emissive), uv 2.
@@ -70,12 +72,12 @@ function colorOf(args) {
 }
 
 export function createBuilder(out) {
-  const st = { m: I(), color: null, alpha: 1, rough: 1, metal: 0, emis: null, smooth: 0.52 }
+  const st = { m: I(), color: null, alpha: 1, rough: 1, metal: 0, emis: null, smooth: 0.52, surf: -1, across: 2, pic: -1 }
   const stack = []
   const vert = (p, n, uv) => {
     const w = apply(st.m, p), wn = applyN(st.m, n)
     const c = st.color ? st.color.map((x) => x ** (1 / 2.2)) : [1, 1, 1], e = st.emis || [0, 0, 0]
-    out.push20([w[0], w[1], w[2], wn[0], wn[1], wn[2], c[0], c[1], c[2], st.alpha, e[0], e[1], e[2], st.emis ? 1 : 0, st.rough, st.metal, st.color ? 0 : 1, st.emis ? 1 : 0, uv?.[0] ?? p[3] ?? 0, uv?.[1] ?? p[4] ?? 0])
+    out.push20([w[0], w[1], w[2], wn[0], wn[1], wn[2], c[0], c[1], c[2], st.alpha, e[0], e[1], e[2], st.emis ? 1 : 0, st.surf >= 0 ? 2 + st.surf : st.rough, st.surf >= 0 ? st.across : st.metal, st.color ? 0 : 1, (st.emis ? 1 : 0) + (st.pic >= 0 ? 2 + 2 * st.pic : 0), uv?.[0] ?? p[3] ?? 0, uv?.[1] ?? p[4] ?? 0])
   }
   const tri = (a, b, c) => { const n = norm(cross(sub(b, a), sub(c, a))); vert(a, n); vert(b, n); vert(c, n) }
   const triN = (a, b, c, na, nb, nc) => { vert(a, na); vert(b, nb); vert(c, nc) }
@@ -146,7 +148,7 @@ export function createBuilder(out) {
       if (Array.isArray(a[0])) { c = a[0]; s = a[1] ?? 1 } else { c = a.slice(0, 3); s = a[3] ?? 1 }
       const rgb = oklch(c[0], c[1], c[2]); st.emis = rgb.map((x) => x * s)
     },
-    surface() {}, texture() {}, smooth(a) { st.smooth = a }, flat() { st.smooth = 0 },
+    surface(name, meters = 2) { st.surf = finishes.surfaceId.get(name) ?? -1; st.across = Number(meters) || 2 }, texture(name) { st.pic = finishes.textureId.get(name) ?? -1 }, smooth(a) { st.smooth = a }, flat() { st.smooth = 0 },
     save: () => stack.push({ ...st, m: st.m.slice() }),
     restore: () => { const s = stack.pop(); if (s) Object.assign(st, s) },
     translate: (x = 0, y = 0, z = 0) => { st.m = mul(st.m, [1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z]) },
@@ -200,15 +202,24 @@ export function createBuilder(out) {
     },
     lathe(prof, s) { revolve([0, 0, 0], [0, 1, 0], prof, s) },
     extrude(pts, depth = 0.1, bevel, holes) {
-      const tris = triangulate(pts), z0 = -depth / 2, z1 = depth / 2
-      for (const [a, b, c] of tris) {
-        tri([pts[a][0], pts[a][1], z1], [pts[b][0], pts[b][1], z1], [pts[c][0], pts[c][1], z1])
-        tri([pts[a][0], pts[a][1], z0], [pts[c][0], pts[c][1], z0], [pts[b][0], pts[b][1], z0])
-      }
-      for (let i = 0; i < pts.length; i++) {
-        const a = pts[i], b = pts[(i + 1) % pts.length]
-        quad([a[0], a[1], z0], [b[0], b[1], z0], [b[0], b[1], z1], [a[0], a[1], z1])
-      }
+      const z0 = -depth / 2, z1 = depth / 2, area = (r) => { let a = 0; for (let i = 0; i < r.length; i++) { const p = r[i], q = r[(i + 1) % r.length]; a += p[0] * q[1] - q[0] * p[1] } return a }
+      const out = area(pts) < 0 ? [...pts].reverse() : pts.slice(), inn = (Array.isArray(holes) ? holes : []).filter((h) => h?.length > 2).map((h) => (area(h) > 0 ? [...h].reverse() : h.slice()))
+      const b = Math.max(0, Math.min(typeof bevel === 'number' ? bevel : bevel?.size ?? 0, depth / 2))
+      // a ring drawn in by b along its corners' halves
+      const inset = (r, by) => (by > 0 ? r.map((p, i) => { const a = r[(i + r.length - 1) % r.length], c = r[(i + 1) % r.length], u = norm([p[0] - a[0], p[1] - a[1], 0]), v = norm([c[0] - p[0], c[1] - p[1], 0]), n = [-(u[1] + v[1]), u[0] + v[0]], l = Math.hypot(n[0], n[1]) || 1, k = Math.min(3, 1 / Math.max(0.2, (n[0] * -u[1] + n[1] * u[0]) / l)); return [p[0] + (n[0] / l) * by * k, p[1] + (n[1] / l) * by * k] }) : r)
+      const face = [out, ...inn].map((r) => inset(r, b))
+      // holes are cut in by a seam from each to the outline
+      let ring = face[0]
+      for (const h of face.slice(1).sort((p, q) => Math.max(...q.map((v) => v[0])) - Math.max(...p.map((v) => v[0])))) { let best = Infinity, bi = 0, bj = 0; for (let i = 0; i < ring.length; i++) for (let j = 0; j < h.length; j++) { const d = (ring[i][0] - h[j][0]) ** 2 + (ring[i][1] - h[j][1]) ** 2; if (d < best) { best = d; bi = i; bj = j } } ring = [...ring.slice(0, bi + 1), ...h.slice(bj), ...h.slice(0, bj + 1), ...ring.slice(bi)] }
+      for (const [a, c, d] of triangulate(ring)) { const p = (i, z) => [ring[i][0], ring[i][1], z]; tri(p(a, z1), p(c, z1), p(d, z1)); tri(p(a, z0), p(d, z0), p(c, z0)) }
+      ;[out, ...inn].forEach((r, n) => {
+        const f = face[n]
+        for (let i = 0; i < r.length; i++) {
+          const j = (i + 1) % r.length, a = r[i], c = r[j]
+          quad([a[0], a[1], z0 + b], [c[0], c[1], z0 + b], [c[0], c[1], z1 - b], [a[0], a[1], z1 - b])
+          if (b > 0) { quad([a[0], a[1], z1 - b], [c[0], c[1], z1 - b], [f[j][0], f[j][1], z1], [f[i][0], f[i][1], z1]); quad([f[i][0], f[i][1], z0], [f[j][0], f[j][1], z0], [c[0], c[1], z0 + b], [a[0], a[1], z0 + b]) }
+        }
+      })
     },
     tube(path, r = 0.05, s, closed) {
       s = seg(s ?? 12)
@@ -223,14 +234,41 @@ export function createBuilder(out) {
         quad(a, b, c, d)
       }
     },
-    hull(points) {
-      // bounding box of the points: a stand-in until a real hull is written
-      const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity]
-      for (const p of points) for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], p[k]); mx[k] = Math.max(mx[k], p[k]) }
-      if (isFinite(mn[0])) g.box(mn, mx)
-    },
+    hull(points) { for (const [a, b, c] of hullOf(points)) tri(a, b, c) },
   }
   return g
+}
+
+// The skin round points: one tetrahedron grown out by the farthest point it does not hold, the faces that point
+// sees replaced by ones to it. Triangles, facing out.
+export function hullOf(points) {
+  const P = []
+  for (const p of points) if (p && isFinite(p[0] + p[1] + p[2]) && !P.some((q) => Math.abs(q[0] - p[0]) + Math.abs(q[1] - p[1]) + Math.abs(q[2] - p[2]) < 1e-7)) P.push([p[0], p[1], p[2]])
+  if (P.length < 3) return []
+  let far = (f) => { let b = 0, v = -1; P.forEach((p, i) => { const d = f(p); if (d > v) { v = d; b = i } }); return [b, v] }
+  const len = (v) => Math.hypot(v[0], v[1], v[2])
+  const a = far((p) => -p[0])[0], [b] = far((p) => len(sub(p, P[a]))), d = norm(sub(P[b], P[a])), [c, wide] = far((p) => len(cross(sub(p, P[a]), d)))
+  if (wide < 1e-7) return []
+  const n = norm(cross(sub(P[b], P[a]), sub(P[c], P[a]))), away = (p) => (p[0] - P[a][0]) * n[0] + (p[1] - P[a][1]) * n[1] + (p[2] - P[a][2]) * n[2], [e, deep] = far((p) => Math.abs(away(p)))
+  if (deep < 1e-6) { // all in one plane: its outline, both ways
+    const u = norm(sub(P[b], P[a])), v = cross(n, u), Q = P.map((p) => { const s = sub(p, P[a]); return [s[0] * u[0] + s[1] * u[1] + s[2] * u[2], s[0] * v[0] + s[1] * v[1] + s[2] * v[2], p] }).sort((x, y) => x[0] - y[0] || x[1] - y[1]), half = (L) => { const o = []; for (const q of L) { while (o.length > 1 && (o[o.length - 1][0] - o[o.length - 2][0]) * (q[1] - o[o.length - 2][1]) - (o[o.length - 1][1] - o[o.length - 2][1]) * (q[0] - o[o.length - 2][0]) <= 0) o.pop(); o.push(q) } o.pop(); return o }
+    const R = [...half(Q), ...half([...Q].reverse())], T = []
+    for (let i = 1; i + 1 < R.length; i++) T.push([R[0][2], R[i][2], R[i + 1][2]], [R[0][2], R[i + 1][2], R[i][2]])
+    return T
+  }
+  const mid = [0, 1, 2].map((i) => (P[a][i] + P[b][i] + P[c][i] + P[e][i]) / 4)
+  const face = (i, j, k) => { let m = norm(cross(sub(P[j], P[i]), sub(P[k], P[i]))), o = m[0] * P[i][0] + m[1] * P[i][1] + m[2] * P[i][2]; if (m[0] * mid[0] + m[1] * mid[1] + m[2] * mid[2] > o) return face(i, k, j); return { i, j, k, m, o } }
+  let F = [face(a, b, c), face(a, b, e), face(a, c, e), face(b, c, e)]
+  P.forEach((p, x) => {
+    if (x === a || x === b || x === c || x === e) return
+    const seen = F.filter((f) => f.m[0] * p[0] + f.m[1] * p[1] + f.m[2] * p[2] > f.o + 1e-7)
+    if (!seen.length) return
+    const edges = new Map()
+    for (const f of seen) for (const [i, j] of [[f.i, f.j], [f.j, f.k], [f.k, f.i]]) { const back = j + ',' + i; if (edges.has(back)) edges.delete(back); else edges.set(i + ',' + j, [i, j]) }
+    F = F.filter((f) => !seen.includes(f))
+    for (const [i, j] of edges.values()) { const m = cross(sub(P[j], P[i]), sub(p, P[i])); if (len(m) > 1e-14) F.push(face(i, j, x)) }
+  })
+  return F.map((f) => [P[f.i], P[f.j], P[f.k]])
 }
 
 // Build one mesh from a property file's mesh(m, lod, thing). Returns Float32Array or null.
@@ -250,11 +288,13 @@ export function buildMesh(fn, thing, lod = 0) {
       rawN++
     },
     instance(mesh, x = 0, y = 0, z = 0, turn = 0, size = 1) {
-      if (typeof mesh !== 'function') return
-      const sub = buildMesh(mesh, thing, lod)?.std
+      const path = typeof mesh === 'string' ? mesh : typeof mesh?.model === 'string' ? mesh.model : ''
+      let sub
+      if (path) { const f = new Floats(); modelCorners(path, (v) => f.push20(v)); sub = f.n ? f.array : null }
+      else { const fn = typeof mesh === 'function' ? mesh : mesh?.mesh; if (typeof fn !== 'function') return; sub = buildMesh(fn, thing, lod)?.std }
       if (!sub) return
       const S = Array.isArray(size) ? size : [size, size, size]
-      const M = mul([1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z], mul(rotYXZ(0, turn, 0), [S[0], 0, 0, 0, 0, S[1], 0, 0, 0, 0, S[2], 0]))
+      const M = mul([1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z], mul(Array.isArray(turn) ? rotYXZ(turn[0] || 0, turn[1] || 0, turn[2] || 0) : rotYXZ(0, turn || 0, 0), [S[0], 0, 0, 0, 0, S[1], 0, 0, 0, 0, S[2], 0]))
       for (let i = 0; i < sub.length; i += STRIDE) {
         const v = sub.slice(i, i + STRIDE)
         const p = apply(M, [v[0], v[1], v[2]]), n = applyN(M, [v[3], v[4], v[5]])
