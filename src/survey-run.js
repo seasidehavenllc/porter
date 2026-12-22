@@ -44,7 +44,19 @@ const askedOf = (file, line) => {
   }
   return o.slice(0, 2).join('')
 }
-const callers = (mine, g) => mine.filter((m) => m[1].startsWith(root + '/') && m !== g).slice(0, 2).map((m) => ' ^^ ' + masked(m[1], +m[2]) + askedOf(m[1], +m[2]) + origins(m[1], +m[2])).join('')
+// a value of another file's: how that file makes it, and every line there and here that puts one in its place
+const madeAt = (file, line) => {
+  const o = [], here = fs.readFileSync(file, 'utf8').split('\n'), names = new Set(), q = (x) => x.replace(/\$/g, '\\$')
+  const add = (t) => { for (const m of t.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)/g)) if (!KEEP.has(m[1])) names.add(m[1]) }
+  add(here[line - 1] || '')
+  for (const n of [...names]) { const t = here.find((l) => new RegExp('(?:const|let|var)\\s+' + q(n) + '\\s*=').test(l)); if (t) add(t) }
+  for (const n of names) for (const f of gameFiles(root).js) {
+    const t = fs.readFileSync(f, 'utf8').split('\n'), re = new RegExp('export\\s+(?:const|let|var|function)\\s+' + q(n) + '\\b'), i = t.findIndex((l) => re.test(l)); if (i < 0) continue
+    o.push(' [made: ' + masked(f, i + 1, Math.max(0, t[i].search(re))).slice(0, 260) + (t.some((l, k) => k !== i && new RegExp('(?<![.\\w$])' + q(n) + '\\s*=(?!=)').test(l)) ? ' and put anew later' : '') + ']'); break
+  }
+  return o.slice(0, 5).join('')
+}
+const callers = (mine, g) => mine.filter((m) => m[1].startsWith(root + '/') && m !== g).slice(0, 2).map((m) => ' ^^ ' + masked(m[1], +m[2]) + askedOf(m[1], +m[2]) + madeAt(m[1], +m[2]) + origins(m[1], +m[2])).join('')
 const out = new Set()
 const tell = (where, e) => {
   const frames = String(e?.stack || '').split('\n').slice(1), mine = frames.map((l) => /(?:file:\/\/)?(\/[^\s):]+\.m?js)(?:\?[^:]*)?:(\d+)/.exec(l)).filter(Boolean)
