@@ -1,5 +1,5 @@
 // The porter's browser runtime: a Spawn game's files, unchanged, on the porter's engine.
-import { modules, worldYml, ymls, gameName, library, data, config, keepWorld, libTools, database, models, imported, emits, pointed } from 'virtual:game'
+import { modules, worldYml, ymls, gameName, library, data, config, keepWorld, libTools, database, models, imported, emits, pointed, peopleHere } from 'virtual:game'
 import YAML from 'yaml'
 import { createSaver } from '../runtime/save.js'
 import { openDatabase } from '../runtime/jobs.js'
@@ -11,6 +11,7 @@ import { attachInput, turnedPicture, menuUp, begun } from '../runtime/web/platfo
 import { raycast } from '../runtime/physics.js'
 import { having, spawn, time } from '../runtime/things.js'
 import { createRenderer } from '../runtime/web/render/renderer.js'
+import { peopleApart } from './people.js'
 import { connectRoom } from '../runtime/net.js'
 import { bonesOf } from '../runtime/web/render/bones.js'
 import { poseOf, clipsOf } from '../runtime/lib/motion.js'
@@ -26,9 +27,9 @@ const boxes = createBoxes(document.getElementById('boxes'))
 const status = document.getElementById('status')
 // The cover stays until there is a whole picture to see: the shaders made, the game's own words up, its surfaces in
 const cover = document.getElementById('cover')
-let coverAt = 0
+let coverAt = 0, renderer = null
 const loaded = (part) => { const u = cover?.querySelector('u'); if (u) u.style.width = Math.round(part * 100) + '%' }
-const uncover = () => { if (!coverAt && cover) { coverAt = 1; cover.style.opacity = 0; cover.style.pointerEvents = 'none'; setTimeout(() => cover.remove(), 300) } }
+const uncover = () => { if (!coverAt && cover) { coverAt = 1; cover.style.opacity = 0; cover.style.pointerEvents = 'none'; setTimeout(() => cover.remove(), 300); if (renderer) renderer.hurry = false } }
 const engine = createEngine({
   input, pointer, pointers, canvas,
   beforeStep: () => boxes.beforeStep(),
@@ -95,10 +96,10 @@ function renderProblem(m) {
   }
   el.textContent += (el.textContent ? '\n' : `3D view problem (secure ${globalThis.isSecureContext}, gpu ${!!navigator.gpu}, ${location.protocol}):\n`) + m
 }
-let renderer = null
 const libs = (await Promise.all((library || []).map(([n, load]) => load().then((m) => [n, m], () => null)))).filter(Boolean)
 window.__porter.stage = 'the picture'
-try { renderer = await createRenderer(canvasEl, { mods: new Map([...[...(engine.libProps || [])].filter(([, m]) => m.shader), ...engine.mods]), libs, data, imported, emits, onError: renderProblem, onProgress: (p) => loaded(0.3 + p * 0.65) }); engine.settled('gpu') } catch (e) { renderProblem('could not start: ' + e.message) }
+const apart = peopleHere ? await peopleApart(data) : null
+try { renderer = await createRenderer(canvasEl, { apart, mods: new Map([...[...(engine.libProps || [])].filter(([, m]) => m.shader), ...engine.mods]), libs, data, imported, emits, onError: renderProblem, onProgress: (p) => loaded(0.3 + p * 0.65) }); renderer.hurry = true; engine.settled('gpu') } catch (e) { renderProblem('could not start: ' + e.message) }
 
 // Fixed 60 steps a second; boxes and input every frame.
 const DT = 1 / 60
@@ -154,7 +155,7 @@ function frame(now) {
   engine.frame(now / 1000, frameDt) // games move the camera (and some, their player) by the picture's own time
   try { renderer?.frame(engine.me) } catch (e) { renderProblem('stopped: ' + e.message); renderer = null }
   boxes.draw()
-  if (!coverAt) { const up = now - (upAt ||= now); if (++pictures > 2 && ((begun() && (up > 6000 || !renderer || renderer.stats.ready)) || (up > 2500 && !begun()))) uncover() }
+  if (!coverAt) { const up = now - (upAt ||= now); if (++pictures > 2 && ((begun() && (up > 12000 || !renderer || (renderer.stats.ready && renderer.made))) || (up > 2500 && !begun()))) uncover() }
   stickRing()
   platform.endFrame()
 }
