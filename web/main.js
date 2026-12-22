@@ -1,9 +1,14 @@
 // The porter's browser runtime: a Spawn game's files, unchanged, on the porter's engine.
-import { modules, worldYml, ymls, gameName, library, data } from 'virtual:game'
+import { modules, worldYml, ymls, gameName, library, data, config, keepWorld, libTools, database, models, imported, emits, pointed } from 'virtual:game'
+import YAML from 'yaml'
+import { createSaver } from '../runtime/save.js'
+import { openDatabase } from '../runtime/jobs.js'
+import { store, storage, blobs, playerKey, createPage, createFiles, openLink, createHaptic } from '../runtime/web/device.js'
 import { createEngine } from '../runtime/engine.js'
 import { createInputState, stickUse } from '../runtime/input.js'
 import { createBoxes } from '../runtime/web/boxes.js'
 import { attachInput, turnedPicture, menuUp } from '../runtime/web/platform.js'
+import { raycast } from '../runtime/physics.js'
 import { having, spawn, time } from '../runtime/things.js'
 import { createRenderer } from '../runtime/web/render/renderer.js'
 import { connectRoom } from '../runtime/net.js'
@@ -24,7 +29,10 @@ const engine = createEngine({
   beforeStep: () => boxes.beforeStep(),
   afterStep: () => platform.afterStep(),
   onError: (key) => console.warn('porter:', key),
-  files: { bytes: async (p) => new Uint8Array(await (await fetch(p)).arrayBuffer()), open: async () => null },
+  config, storage, files: createFiles(), page: createPage(canvasEl), open: openLink, haptic: createHaptic(),
+  me: { name: localStorage.getItem('porter.name') || 'PLAYER', id: 1, key: playerKey() },
+  jobs: { store: store('jobs'), database: database && (async () => { const d = await database(); const db = await openDatabase({ ...d, load: () => blobs.read('database'), save: (b) => blobs.write('database', b) }); for (const p of db.problems) console.warn('porter: database.sql:', p); return db }) },
+  restart: () => location.reload(), rejoin: () => location.reload(),
   // room.join: reload the game in the other room ('main' is the public one)
   roomName: new URLSearchParams(location.search).get('room') || 'main',
   joinRoom: (name) => {
@@ -36,8 +44,19 @@ const engine = createEngine({
 const platform = attachInput(input, canvasEl, pointer, canvas, pointers)
 
 status.textContent = `Loading ${modules.length} files…`
-await engine.load(modules, worldYml)
+// a folder's own yml: [folder, its tools]
+const parts = ymls.filter(([f]) => f.includes('/')).map(([f, t]) => { try { return [f.slice(0, f.lastIndexOf('/')), YAML.parse(t)?.tools] } catch { return [f, null] } }).filter(([, t]) => Array.isArray(t))
+if (models.length) await (await import('../runtime/models.js')).loadModels(models, (e) => console.warn('porter: model ' + e))
+;(window.__porter ||= {}).stage = 'the game\'s files'
+await engine.load(modules, worldYml, { library: libTools, parts })
 for (const [file, text] of ymls) engine.blocksFrom(file, text)
+// what this player kept from the last time: read before the first step, written every few seconds and as they leave
+engine.saver = createSaver(engine, { store: store('save'), keepWorld })
+if (!new URLSearchParams(location.search).has('fresh')) engine.saver.restore(store('save').get())
+const keep = () => engine.saver?.save()
+addEventListener('pagehide', keep); addEventListener('beforeunload', keep)
+document.addEventListener('visibilitychange', () => { if (document.hidden) keep() })
+engine.settled('server', true)
 status.textContent = ''
 
 // Multiplayer: ?room=<name> joins a room (on ?server=, the build's PORTER_ROOMS, or this page's
@@ -72,11 +91,46 @@ function renderProblem(m) {
 }
 let renderer = null
 const libs = (await Promise.all((library || []).map(([n, load]) => load().then((m) => [n, m], () => null)))).filter(Boolean)
-try { renderer = await createRenderer(canvasEl, { mods: engine.mods, libs, data, onError: renderProblem }) } catch (e) { renderProblem('could not start: ' + e.message) }
+window.__porter.stage = 'the picture'
+try { renderer = await createRenderer(canvasEl, { mods: new Map([...[...(engine.libProps || [])].filter(([, m]) => m.shader), ...engine.mods]), libs, data, imported, emits, onError: renderProblem }); engine.settled('gpu') } catch (e) { renderProblem('could not start: ' + e.message) }
 
 // Fixed 60 steps a second; boxes and input every frame.
 const DT = 1 / 60
 let last = performance.now(), acc = 0
+// What the pointer is on, from the picture last drawn: its ray, and where that first meets something. A thing that
+// is no solid (passable, or on the glass itself) is met by its box.
+const onBox = (t, o, d) => { let near = 0, far = 1e9; const a = t.at, s = t.size || [1, 1, 1], r = t.rotation || [0, 0, 0]
+  let p = [o[0] - a[1], o[1] - a[2], o[2] - a[3]], q = d
+  const back = (v) => { let [x, y, z] = v, c = Math.cos(r[1]), n = Math.sin(r[1]); [x, z] = [x * c - z * n, x * n + z * c]; c = Math.cos(r[0]); n = Math.sin(r[0]); [y, z] = [y * c + z * n, -y * n + z * c]; c = Math.cos(r[2]); n = Math.sin(r[2]); return [x * c + y * n, -x * n + y * c, z] }
+  p = back(p); q = back(q)
+  for (let i = 0; i < 3; i++) { const h = Math.abs(s[i]) / 2; if (Math.abs(q[i]) < 1e-9) { if (Math.abs(p[i]) > h) return -1; continue } const u = (-h - p[i]) / q[i], v = (h - p[i]) / q[i]; near = Math.max(near, Math.min(u, v)); far = Math.min(far, Math.max(u, v)) }
+  return near <= far ? near : -1 }
+const named = (v, k) => Object.assign(v, Object.fromEntries(k.map((n, i) => [n, v[i]]))), PLACE = ['space', 'x', 'y', 'z'], WAY = ['x', 'y', 'z']
+let drawnProps = null
+function pointAt() {
+  if (!pointed) return
+  const ray = renderer?.rayAt(document.pointerLockElement ? innerWidth / 2 : pointer.x, document.pointerLockElement ? innerHeight / 2 : pointer.y)
+  if (!ray) return
+  drawnProps ||= [...engine.mods].filter(([, m]) => 'schema' in m && ('mesh' in m || 'vertexCount' in m || 'model' in m) && m.pointerEvents !== 'none').map(([n]) => n)
+  const { space, origin, direction } = ray, own = mainCamera?.thing
+  let hit = null
+  try { hit = raycast([space, ...origin], direction, 2000, (t) => t === own || renderer.unpointed(t) || (me && t.player === me)) } catch {}
+  let far = hit ? hit.distance : 2000, thing = hit?.thing || null, glass = null, top = -Infinity
+  for (const name of drawnProps) for (const t of having(name)) {
+    const a = t.at
+    if (!a || typeof a[0] === 'object' || t === own) continue
+    if (a[0] === 0) { const s = t.size || [1, 1, 1]; if (Math.abs(pointer.x - a[1]) <= s[0] / 2 && Math.abs(pointer.y - a[2]) <= s[1] / 2 && a[3] >= top) { glass = t; top = a[3] } continue }
+    if (a[0] !== space || (t.passable !== true && ray.direction && thing === t)) continue
+    if (me && t.player === me) continue
+    const d = onBox(t, origin, direction)
+    if (d >= 0 && d < far && (t.passable === true || !hit)) { far = d; thing = t }
+  }
+  pointer.origin = named([space, ...origin], PLACE); pointer.direction = named([...direction], WAY)
+  pointer.thing = glass || thing
+  pointer.at = glass ? [0, pointer.x, pointer.y, 0] : far < 2000 ? [space, origin[0] + direction[0] * far, origin[1] + direction[1] * far, origin[2] + direction[2] * far] : null
+  if (pointer.at) named(pointer.at, PLACE)
+  pointer.instanceIndex = 0
+}
 function frame(now) {
   requestAnimationFrame(frame)
   const frameDt = Math.min(Math.max((now - last) / 1000, 0), 0.1) // the real time this picture covers
@@ -87,6 +141,7 @@ function frame(now) {
   let aim = false
   for (const [name, def] of engine.mods) if (def.schema && typeof def.schema === 'object' && Object.values(def.schema).includes('aim')) for (const t of having(name)) for (const [f, type] of Object.entries(def.schema)) if (type === 'aim' && t[name][f]?.locked) aim = true
   input.wantLock = aim
+  pointAt()
   if (!aim && document.pointerLockElement) document.exitPointerLock()
   while (acc >= DT) { engine.step(DT); engine.net?.tick(DT); acc -= DT }
   engine.frame(now / 1000, frameDt) // games move the camera (and some, their player) by the picture's own time

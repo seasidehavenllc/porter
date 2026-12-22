@@ -44,6 +44,7 @@ export function createRoomServer({ port = 8790, server, path = '/rooms', maxPlay
       let m
       try { m = JSON.parse(data) } catch { return }
       if (m.t === 'state') { m.from = id; everyone(room, m, id) }
+      else if (m.t === 'chat' && typeof m.text === 'string') everyone(room, { t: 'chat', from: id, text: m.text.slice(0, 500), channel: String(m.channel || '').slice(0, 64) }, id)
       else if (m.t === 'to' && room.players.has(m.to)) { m.from = id; send(room.players.get(m.to).ws, m) }
       else if (m.t === 'me') { // a device tells the room who its player is (their person, name)
         if (typeof m.person === 'string') info.person = m.person.slice(0, 1 << 16)

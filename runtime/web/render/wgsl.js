@@ -80,19 +80,30 @@ export const CAMERA_STRUCT = `struct Camera_ { matrix: mat4x4f, inverse: mat4x4f
 // thing is last: in a uniform buffer a struct member needs 16 bytes to itself (WebKit enforces it; so does the spec)
 export const CAMERA_FLOATS = 16 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 // 76
 
-export const PRELUDE = `
+export let PRELUDE = `
 struct Thing { slot: u32 }
 ${CAMERA_STRUCT}
 @group(0) @binding(0) var<uniform> camera: Camera_;
 @group(0) @binding(1) var<storage, read> things_: array<f32>;
-@group(0) @binding(2) var<uniform> lamps_: array<vec4f, 130>;
+@group(0) @binding(2) var<uniform> lamps_: array<vec4f, 141>;
 @group(0) @binding(3) var repeatSampler: sampler;
 @group(0) @binding(4) var clampSampler: sampler;
+@group(0) @binding(9) var linearSampler: sampler;
+@group(0) @binding(10) var nearestSampler: sampler;
 @group(0) @binding(5) var<storage, read> bones_: array<vec4f>;
 @group(0) @binding(6) var surfColor_: texture_2d_array<f32>;
 @group(0) @binding(7) var surfNormal_: texture_2d_array<f32>;
 @group(0) @binding(8) var surfOrm_: texture_2d_array<f32>;
 `
+// The sun's own picture of depth, where this device can carry it: two more things every shader is given.
+export function withShadows() { if (!PRELUDE.includes('shadowMap_')) PRELUDE += '@group(0) @binding(11) var shadowMap_: texture_depth_2d;\n@group(0) @binding(12) var shadowSampler: sampler_comparison;\n' }
+export const SUN_REACH = `fn sunReach(at: vec3f) -> f32 {
+  let m = mat4x4f(lamps_[137], lamps_[138], lamps_[139], lamps_[140]); let p = (m * vec4f(at, 1.)).xyz;
+  let edge = max(abs(p.x), abs(p.y)); if (lamps_[136].z < .5 || edge > .99 || p.z > 1. || p.z < 0.) { return 1.; }
+  let uv = vec2f(p.x * .5 + .5, .5 - p.y * .5); var lit = 0.; let t = 1. / 2048.;
+  for (var i = 0u; i < 4u; i++) { let o = vec2f(f32(i & 1u) - .5, f32(i >> 1u) - .5) * t * 1.6; lit += textureSampleCompareLevel(shadowMap_, shadowSampler, uv + o, p.z - .0004); }
+  return mix(lit * .25, 1., smoothstep(.8, .99, edge));
+}`
 // shared built-in functions, pulled in by name when referenced (SLOT_ and THINGS_ are filled in per frame layout)
 export function builtins(slotSize) {
   return `
@@ -128,8 +139,20 @@ fn rotate(v: vec3f, k: Thing) -> vec3f {
   let cx = cos(x); let sx = sin(x); p = vec3f(p.x, p.y * cx - p.z * sx, p.y * sx + p.z * cx);
   let cy = cos(y); let sy = sin(y); return vec3f(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy);
 }
-fn toWorld(p: vec3f, k: Thing) -> vec3f { return rotate(p * vec3f(size_x(k), size_y(k), size_z(k)), k) + vec3f(at_x(k), at_y(k), at_z(k)); }
+// (a file drawn once is of no thing: its places are meters)
+fn toWorld(p: vec3f, k: Thing) -> vec3f { if (k.slot == 0xffffffffu) { return p; } return rotate(p * vec3f(size_x(k), size_y(k), size_z(k)), k) + vec3f(at_x(k), at_y(k), at_z(k)); }
 fn worldNormal(n: vec3f, k: Thing) -> vec3f { return normalize(rotate(n / max(abs(vec3f(size_x(k), size_y(k), size_z(k))), vec3f(1e-6)), k)); }
+// what shapes and paints everyone, until a game says its own
+fn avatarAt(at: vec3f, k: Thing, rest: vec3f, worn: f32) -> vec3f { return at; }
+fn avatarOver(color: vec3f, k: Thing, rest: vec3f, facing: f32, pixel: vec2f) -> vec3f { return color; }
+const avatarTall = 1.8;
+// lib/noise in a shader, as its JavaScript: -1 to 1
+fn latticeN_(p: vec3i) -> f32 { var n = p.x * 374761393 + p.y * 668265263 + p.z * 1440662683; n = (n ^ i32(u32(n) >> 13u)) * 1274126177; return f32(u32(n) ^ (u32(n) >> 16u)) / 4294967295.; }
+fn noise2(x: f32, y: f32) -> f32 { let t = fract(vec2f(x, y)); let f = round(vec2f(x, y) - t); let s = t * t * (3. - 2. * t); let i = vec3i(vec2i(f), 0);
+  return mix(mix(latticeN_(i), latticeN_(i + vec3i(1, 0, 0)), s.x), mix(latticeN_(i + vec3i(0, 1, 0)), latticeN_(i + vec3i(1, 1, 0)), s.x), s.y) * 2. - 1.; }
+fn noise3(x: f32, y: f32, z: f32) -> f32 { let t = fract(vec3f(x, y, z)); let f = round(vec3f(x, y, z) - t); let s = t * t * (3. - 2. * t); let i = vec3i(f);
+  let a = mix(mix(latticeN_(i), latticeN_(i + vec3i(1, 0, 0)), s.x), mix(latticeN_(i + vec3i(0, 1, 0)), latticeN_(i + vec3i(1, 1, 0)), s.x), s.y);
+  let b = mix(mix(latticeN_(i + vec3i(0, 0, 1)), latticeN_(i + vec3i(1, 0, 1)), s.x), mix(latticeN_(i + vec3i(0, 1, 1)), latticeN_(i + vec3i(1, 1, 1)), s.x), s.y); return mix(a, b, s.z) * 2. - 1.; }
 fn hash(a: u32, b: u32) -> vec4f {
   var v = vec4u(a, b, a ^ 0x9e3779b9u, b + 0x7f4a7c15u) * 1664525u + 1013904223u;
   v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
@@ -139,7 +162,7 @@ fn hash(a: u32, b: u32) -> vec4f {
 }
 fn quad(i: u32) -> vec2f { let c = array<vec2f, 6>(vec2f(0., 0.), vec2f(1., 0.), vec2f(1., 1.), vec2f(0., 0.), vec2f(1., 1.), vec2f(0., 1.)); return c[i % 6u]; }
 fn fullscreen(i: u32) -> vec4f { let c = array<vec2f, 3>(vec2f(-1., -1.), vec2f(3., -1.), vec2f(-1., 3.)); return vec4f(c[i % 3u], 0., 1.); }
-fn pixels(length: f32, at: vec3f) -> f32 { return length * camera.resolution.y / (2. * tan(camera.fov * .5) * max(distance(at, camera.at), 1e-3)); }
+fn pixels(length: f32, at: vec3f) -> f32 { if (camera.fov <= 0.) { return length * camera.resolution.y * abs(camera.matrix[0][0] * camera.right.x + camera.matrix[1][0] * camera.right.y + camera.matrix[2][0] * camera.right.z) * .5 * camera.resolution.x / camera.resolution.y; } return length * camera.resolution.y / (2. * tan(camera.fov * .5) * max(distance(at, camera.at), 1e-3)); }
 fn hidden(at: vec3f) -> bool { return false; }
 fn fogged(color: vec3f, at: vec3f) -> vec3f { return color; }
 fn scene(uv: vec2f) -> vec4f { return vec4f(0.); }
@@ -150,7 +173,10 @@ fn blackout(k: Thing) -> f32 { return 0.; }
 fn boneBase_(k: Thing) -> i32 { return i32(F_(k, 20u)); }
 // lib/motion's body: over 0 once the thing has posed bones this picture
 fn motion_body_first(k: Thing) -> f32 { return select(0., 1., boneBase_(k) >= 0); }
-fn boneBox_(k: Thing) -> f32 { let b = boneBase_(k); if (b < 0) { return 1.; } return max(bones_[u32(b)].w, 1e-3); }
+fn boneBox_(k: Thing) -> f32 { let b = boneBase_(k); if (b < 0) { return 1.; } let w = bones_[u32(b)].w; return select(max(w, 1e-3), 1., w < 0.); }
+// a skeleton of the game's own says how many bones it has as less than nothing; a person has 18
+fn boneOwn_(k: Thing) -> bool { let b = boneBase_(k); if (b < 0) { return false; } return bones_[u32(b)].w < 0.; }
+fn boneCount_(k: Thing) -> u32 { let b = boneBase_(k); if (b < 0) { return 18u; } let w = bones_[u32(b)].w; return select(18u, u32(-w + .5), w < 0.); }
 fn boneAt(k: Thing, i: u32) -> vec3f { let b = boneBase_(k); if (b < 0) { return vec3f(at_x(k), at_y(k), at_z(k)); } return bones_[u32(b) + i * 2u].xyz; }
 // a bone's turn as the world sees it; boneTurn, the contract's, is in the body's own frame: a shader
 // turns it into the world with rotate(q.xyz, k), as games do
@@ -172,20 +198,22 @@ fn unrotate_(v: vec3f, k: Thing) -> vec3f {
   let cx = cos(x); let sx = sin(x); p = vec3f(p.x, p.y * cx + p.z * sx, -p.y * sx + p.z * cx);
   let cz = cos(z); let sz = sin(z); return vec3f(p.x * cz + p.y * sz, -p.x * sz + p.y * cz, p.z);
 }
-fn boneRest_(k: Thing, i: u32) -> vec3f { let b = boneBase_(k); if (b < 0) { return restJoints_[min(i, 17u)]; } return bones_[u32(b) + 36u + i].xyz; }
+fn boneRest_(k: Thing, i: u32) -> vec3f { let b = boneBase_(k); if (b < 0) { return restJoints_[min(i, 17u)]; } return bones_[u32(b) + boneCount_(k) * 2u + i].xyz; }
 struct MotionSkin { at: vec3f, normal: vec3f }
 // lib/motion/skin's: the thing's own size, each way (meters a box unit), by which a skinned point at rest is a point in meters
 fn motionSize(k: Thing) -> vec3f { return max(vec3f(size_x(k), size_y(k), size_z(k)), vec3f(1e-9)); }
 fn motionSkin(p: vec3f, n: vec3f, b: vec4u, w: vec4f, k: Thing) -> MotionSkin {
   var s: MotionSkin; s.at = p; s.normal = n;
   if (boneBase_(k) < 0) { return s; }
-  let rest = vec3f(p.x, p.y + .5, p.z) * 1.8;
+  let own = boneOwn_(k); let count = boneCount_(k);
+  let rest = select(vec3f(p.x, p.y + .5, p.z) * 1.8, p, own);
+  let meters = select(vec3f(boneBox_(k)), motionSize(k), own);
   var at = vec3f(0.); var nn = vec3f(0.); var total = 0.;
   for (var i = 0u; i < 4u; i++) {
     let wi = w[i]; if (wi <= 0.) { continue; }
-    let bi = select(1u, b[i], b[i] < 18u);
+    let bi = select(min(1u, count - 1u), b[i], b[i] < count);
     let q = boneTurnWorld_(k, bi);
-    at += wi * (boneAt(k, bi) + motionTurns(q, (rest - boneRest_(k, bi)) * boneBox_(k)));
+    at += wi * (boneAt(k, bi) + motionTurns(q, (rest - boneRest_(k, bi)) * meters));
     nn += wi * motionTurns(q, n);
     total += wi;
   }
@@ -196,18 +224,25 @@ fn motionSkin(p: vec3f, n: vec3f, b: vec4u, w: vec4f, k: Thing) -> MotionSkin {
   s.normal = normalize(unrotate_(nn, k));
   return s;
 }
+// lib/motion's: a point or a normal of a body at rest, carried by one bone or by up to four
+fn boned(p: vec3f, bone: u32, k: Thing) -> vec3f { return motionSkin(p, vec3f(0., 1., 0.), vec4u(bone, 0u, 0u, 0u), vec4f(1., 0., 0., 0.), k).at; }
+fn bonedNormal(n: vec3f, bone: u32, k: Thing) -> vec3f { return motionSkin(vec3f(0.), n, vec4u(bone, 0u, 0u, 0u), vec4f(1., 0., 0., 0.), k).normal; }
+fn skinned(p: vec3f, b: vec4u, w: vec4f, k: Thing) -> vec3f { return motionSkin(p, vec3f(0., 1., 0.), b, w, k).at; }
+fn skinnedNormal(n: vec3f, b: vec4u, w: vec4f, k: Thing) -> vec3f { return motionSkin(vec3f(0.), n, b, w, k).normal; }
+fn faceNormal(n: vec3f) { }
+fn outGlass_(c: vec3f) -> vec3f { let x = clamp(c, vec3f(0.), vec3f(1.)); return select(1.055 * pow(x, vec3f(1. / 2.4)) - .055, x * 12.92, x <= vec3f(.0031308)); }
 fn srgbIn_(c: vec3f) -> vec3f { return pow(max(c, vec3f(0.)), vec3f(2.2)); }
-fn faceView_(n: vec3f, at: vec3f) -> vec3f { let m = normalize(n); return select(-m, m, dot(m, camera.at - at) >= 0.); }
-fn meshTexel_(raw: u32, uv: vec2f) -> vec4f { return vec4f(1.); }
+fn faceView_(n: vec3f, at: vec3f) -> vec3f { let m = normalize(n); return select(-m, m, dot(m, select(camera.at - at, -camera.forward, camera.fov <= 0.)) >= 0.); }
 // a store surface, laid on in world space from three sides, every 'meters'; no derivatives, so it
 // can be read anywhere in a fragment: its level comes from the distance
 struct Surface { color: vec3f, normal: vec3f, roughness: f32, metalness: f32, height: f32 }
-fn surfaceAt_(name: u32, at: vec3f, n0: vec3f, meters: f32) -> Surface {
+fn surfaceAt_(name: u32, at: vec3f, n0: vec3f, meters: f32) -> Surface { return surfaceNear_(name, at, n0, meters, distance(at, camera.at)); }
+fn surfaceNear_(name: u32, at: vec3f, n0: vec3f, meters: f32, away: f32) -> Surface {
   let n = normalize(n0);
   var w = pow(abs(n), vec3f(4.)); w = w / max(w.x + w.y + w.z, 1e-4);
   let layer = i32(min(name, textureNumLayers(surfColor_) - 1u));
   let m = max(meters, 1e-3);
-  let foot = distance(at, camera.at) * 2. * tan(camera.fov * .5) / max(camera.resolution.y, 1.) / m * 512.;
+  let foot = away * 2. * tan(camera.fov * .5) / max(camera.resolution.y, 1.) / m * 512.;
   let lod = clamp(log2(max(foot, 1e-4)), 0., 9.);
   let ux = at.zy / m; let uy = at.xz / m; let uz = at.xy / m;
   let c = textureSampleLevel(surfColor_, repeatSampler, ux, layer, lod).rgb * w.x + textureSampleLevel(surfColor_, repeatSampler, uy, layer, lod).rgb * w.y + textureSampleLevel(surfColor_, repeatSampler, uz, layer, lod).rgb * w.z;
@@ -221,9 +256,33 @@ fn surfaceAt_(name: u32, at: vec3f, n0: vec3f, meters: f32) -> Surface {
   s.roughness = o.r; s.metalness = o.g; s.height = o.b;
   return s;
 }
+// the same laid on a thing itself, turning with it: its tiles stay in line on every side
+fn surfaceTiled(name: u32, c: VertexOutput, at: vec3f, meters: f32) -> Surface {
+  var s = surfaceNear_(name, at, unrotate_(faceView_(c.normal, c.at), c.thing), meters, distance(c.at, camera.at));
+  s.normal = rotate(s.normal, c.thing);
+  return s;
+}
+// two surfaces, the higher of them showing, over a seam as wide as said
+fn blend(a: Surface, b: Surface, t: f32, seam: f32) -> Surface {
+  let k = clamp((b.height + t * 2. - 1. - a.height) / max(seam, 1e-3) * .5 + .5, 0., 1.) * step(1e-4, t); let m = select(k, 1., t >= 1.);
+  return Surface(mix(a.color, b.color, m), normalize(mix(a.normal, b.normal, m)), mix(a.roughness, b.roughness, m), mix(a.metalness, b.metalness, m), mix(a.height, b.height, m));
+}
 // lib/light, the porter's own: a sun from a light/sun thing, lamps from light/lamp things
 fn sunDirection() -> vec3f { return normalize(camera.sun.xyz); }
-fn sunlight(at: vec3f, normal: vec3f) -> vec3f { return camera.sunColor.rgb * max(dot(normal, sunDirection()), 0.); }
+fn sunlight(at: vec3f, normal: vec3f) -> vec3f { return camera.sunColor.rgb * max(dot(normal, sunDirection()), 0.) * sunReach(at + normal * .03); }
+fn sunReach(at: vec3f) -> f32 { return 1.; }
+// how much of a light one way a surface sends back along another: a spot, small where it is smooth
+fn glint(way: vec3f, to: vec3f, rough: f32) -> f32 { let tight = 2. / max(rough * rough, .0005); return pow(max(dot(normalize(way), normalize(to)), 0.), tight) * min(tight * .02 + .1, 4.); }
+// what a surface sends back of the lamps along a way, the narrower the smoother it is
+fn lampsAt(at: vec3f, normal: vec3f, way: vec3f, rough: f32) -> vec3f {
+  var sum = vec3f(0.); let tight = 2. / max(rough * rough, .0005);
+  for (var i = 0u; i < min(camera.lamps, 64u); i++) {
+    let p = lamps_[i * 2u]; let c = lamps_[i * 2u + 1u]; let d = p.xyz - at; let r = length(d); let l = d / max(r, 1e-3);
+    let fall = clamp(1. - pow(r / max(p.w, .01), 4.), 0., 1.);
+    sum += c.rgb * step(0., dot(normal, l)) * pow(max(dot(way, l), 0.), tight) * min(tight * .02 + .1, 4.) * fall * fall / (r * r + 1.);
+  }
+  return sum;
+}
 fn lamplight(at: vec3f, normal: vec3f) -> vec3f {
   var sum = vec3f(0.);
   for (var i = 0u; i < min(camera.lamps, 64u); i++) {
@@ -234,7 +293,9 @@ fn lamplight(at: vec3f, normal: vec3f) -> vec3f {
   }
   return sum;
 }
-fn ambient(at: vec3f, normal: vec3f) -> vec3f { return mix(vec3f(.02, .022, .028), vec3f(.07, .09, .13), normal.y * .5 + .5) * (1. + .5 * camera.sunColor.a); }
+// the light of the game's own sky (its fn environment, else fn sky), gathered from six sides now and then; the last six of lamps_
+fn skyCube_(n: vec3f) -> vec3f { let w = n * n; return lamps_[select(131u, 130u, n.x >= 0.)].rgb * w.x + lamps_[select(133u, 132u, n.y >= 0.)].rgb * w.y + lamps_[select(135u, 134u, n.z >= 0.)].rgb * w.z; }
+fn ambient(at: vec3f, normal: vec3f) -> vec3f { if (lamps_[130].w > .5) { return skyCube_(normalize(normal)); } return mix(vec3f(.02, .022, .028), vec3f(.07, .09, .13), normal.y * .5 + .5) * (1. + .5 * camera.sunColor.a); }
 fn specular(at: vec3f, normal: vec3f, roughness: f32, f0: vec3f) -> vec3f {
   let v = normalize(camera.at - at); let l = sunDirection(); let h = normalize(l + v);
   let a = max(roughness * roughness, .002); let nh = max(dot(normal, h), 0.); let nl = max(dot(normal, l), 0.);
@@ -285,9 +346,12 @@ export function closure(seedText, pool) {
 
 // ---- one file's module ---------------------------------------------------------------------------
 // layout: [{ name, format }] the vertex attributes after `at`; info: { vertexCount, hasThirdParam }
-export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn = '' }) {
+// placed: each instance has a place of its own, three vec4s at locations 12 to 14, read as place0_, place1_, place2_
+export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn = '', placed = false, screen = false, corners = '' }) {
   const own = new Map()
   for (const it of topLevel(shaderText + '\n' + extraOwn)) if (OWN.has(it.name) && !own.has(it.name)) own.set(it.name, it)
+  // (on the glass itself: its overlay is its pixel, and places are pixels from the top left)
+  if (screen) { const o = own.get('overlay'); own.set('fragment', { ...o, name: 'fragment', text: o.text.replace(/\bfn\s+overlay\b/, 'fn fragment') }); own.delete('overlay') }
   // VertexOutput, augmented with what the contract gives every fragment
   let voText = own.get('VertexOutput')?.text || 'struct VertexOutput { at: vec3f }'
   const userFields = structFields(voText)
@@ -339,14 +403,15 @@ export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn 
     ? `v.at = vec3f(quad(vi) - .5, 0.);`
     : `v.at = at_;`
   const callV = own.get('vertex')
-    ? `let c = vertex(v, k${vSig && vSig.params.length >= 3 ? ', inst.y' : ''});`
+    ? `let c = vertex(v${vSig && vSig.params.length < 2 ? '' : ', k'}${vSig && vSig.params.length >= 3 ? ', inst.y' : ''});`
     : `var c: VertexOutput; c.at = toWorld(v.at, k);`
   const vs = `
-@vertex fn vs_(@builtin(vertex_index) vi: u32, @location(0) at_: vec3f, ${attrs.map((a) => a + ', ').join('')}@location(15) inst: vec2u) -> IO_ {
-  var v: VertexInput; ${vbody} v.vertexIndex = vi; ${layout.map((a, i) => `v.${a.name} = a${i};`).join(' ')}
+@vertex fn vs_(@builtin(vertex_index) vi: u32, @location(0) at_: vec3f, ${attrs.map((a) => a + ', ').join('')}${placed ? '@location(12) pl0: vec4f, @location(13) pl1: vec4f, @location(14) pl2: vec4f, ' : ''}@location(15) inst: vec2u) -> IO_ {
+  ${placed ? 'place0_ = pl0; place1_ = pl1; place2_ = pl2;' : ''}
+  var v: VertexInput; ${vbody} v.vertexIndex = ${corners || 'vi'}; ${layout.map((a, i) => `v.${a.name} = a${i};`).join(' ')}
   let k = Thing(inst.x);
   ${callV}
-  var o: IO_; o.pos_ = camera.matrix * vec4f(c.at, 1.); ${toIO.join(' ')} o.thing_ = inst.x; o.inst_ = inst.y;
+  var o: IO_; o.pos_ = ${screen ? 'vec4f(c.at.x / lamps_[136].x * 2. - 1., 1. - c.at.y / lamps_[136].y * 2., .5, 1.)' : 'camera.matrix * vec4f(c.at, 1.)'}; ${toIO.join(' ')} o.thing_ = inst.x; o.inst_ = inst.y;
   return o;
 }`
   const ret = fSig?.ret || ''
@@ -361,10 +426,18 @@ export function composeModule({ shaderText, pool, layout, vertexCount, extraOwn 
   ${own.get('keep') ? 'if (!keep(c)) { discard; }' : ''}
   ${fragOut}
 }`
+  const encode = screen ? fs.replace(fragOut, /^vec3f?$|^vec3<f32>$/.test(ret) ? 'let g_ = vec4f(fragment(c), 1.); return vec4f(outGlass_(g_.rgb), g_.a);' : 'let g_ = fragment(c); return vec4f(outGlass_(g_.rgb), g_.a);') : fs
+  const cuts = own.get('keep') && !screen ? `
+@fragment fn ks_(io: IO_, @builtin(front_facing) ff: bool) {
+  var c: VertexOutput; ${fromIO.join(' ')} c.thing = Thing(io.thing_); c.pixel = io.pos_; c.frontFacing = ff; c.instanceIndex = io.inst_;
+  if (!keep(c)) { discard; }
+}` : ''
   // the shared declarations it reaches, lit and Painted_ included
-  const deps = closure([VI, VO, ownText, vs, fs].join('\n'), pool)
-  const code = [PRELUDE, VI, VO, deps.map((d) => d.text).join('\n'), ownText, IO, vs, fs].join('\n')
-  return { code, vars: deps.filter((d) => d.kind === 'var').map((d) => d.name), voFields: userFields }
+  const deps = closure([VI, VO, ownText, vs, encode, cuts].join('\n'), pool)
+  const code = [PRELUDE, placed ? 'var<private> place0_: vec4f; var<private> place1_: vec4f; var<private> place2_: vec4f;' : '', VI, VO, deps.map((d) => d.text).join('\n'), ownText, IO, vs, encode, cuts].join('\n')
+  // which of the game's buffers each stage reads by itself (asked only where there are too many of them)
+  const stage = (...names) => new Set(closure(names.map((n) => own.get(n)?.text || '').join('\n'), pool).filter((d) => d.kind === 'var').map((d) => d.name))
+  return { code, stages: () => ({ corner: stage('vertex'), pixel: stage('fragment', 'keep') }), cuts: !!cuts, vars: deps.filter((d) => d.kind === 'var').map((d) => d.name), voFields: userFields }
 }
 
 export function wgslType(format) {
@@ -380,7 +453,15 @@ export function formatComponents(format) { const m = /x(\d)$/.exec(format); retu
 export const RESERVED = new Set('NULL Self abstract active alignas alignof as asm asm_fragment async attribute auto await become cast catch class co_await co_return co_yield coherent column_major common compile compile_fragment concept const_cast consteval constexpr constinit crate debugger decltype delete demote demote_to_helper do dynamic_cast enum explicit export extends extern external filter final finally friend from fxgroup get goto groupshared highp impl implements import inline instanceof interface layout lowp macro macro_rules match mediump meta mod module move mut mutable namespace new nil noexcept noinline nointerpolation non_coherent noncoherent noperspective null nullptr of operator package packoffset partition pass patch pixelfragment precise precision premerge priv protected pub public readonly ref regardless register reinterpret_cast require resource restrict self set shared sizeof smooth snorm static static_assert static_cast std subroutine super target template this thread_local throw trait try type typedef typeid typename typeof union unless unorm unsafe unsized use using varying virtual volatile wgsl where with writeonly yield'.split(' '))
 const RESERVED_RE = new RegExp(`(?<![\\w@])(${[...RESERVED].join('|')})(?!\\w)`, 'g')
 export const unreserved = (n) => (RESERVED.has(n) ? n + '_r_' : n)
-export function renameReserved(code) { return code.replace(RESERVED_RE, '$1_r_') }
+// (and a word of the language itself, given to a value: `let loop = ...`, though not where it is the word: `loop {`)
+const WORD = /\b(?:let|var|const)\s+(loop|while|for|switch|case|default|break|continue|continuing|discard|if|else|return|fn|struct|alias|override|enable|requires|diagnostic)\s*[:=]/g
+export function renameReserved(code) {
+  code = code.replace(RESERVED_RE, '$1_r_')
+  for (const w of new Set([...code.matchAll(WORD)].map((m) => m[1]))) code = code.replace(new RegExp(`(?<![\\w@.])${w}\\b(?!\\s*[{(])`, 'g'), w + '_r_')
+  return code
+}
+// WGSL's own functions: a field of the same name doesn't take their place
+export const OWN_FUNCTIONS = new Set('abs acos acosh all any asin asinh atan atan2 atanh bitcast ceil clamp cos cosh cross degrees determinant distance dot dpdx dpdy exp exp2 faceForward floor fma fract frexp fwidth glint inverseSqrt ldexp length log log2 max min mix modf normalize pow quantizeToF16 radians reflect refract reverseBits round saturate select sign sin sinh smoothstep sqrt step tan tanh transpose trunc'.split(' '))
 
 // && and || together, which WGSL wants bracketed: each run of && between ||s in brackets, as it binds
 export function fixLogicMix(code) {

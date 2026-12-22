@@ -19,6 +19,8 @@ function audio() {
   for (const ev of ['pointerdown', 'keydown', 'touchend']) addEventListener(ev, wake, { capture: true })
   return ctx
 }
+// the parts of it others stand on (lib/sound/core)
+export const core = { get context() { return audio() }, get output() { return audio() && master }, group: (n) => (audio() ? group(n) : null) }
 function group(name = 'sfx') {
   let g = groups.get(name)
   if (!g) { g = ctx.createGain(); g.connect(master); groups.set(name, g) }

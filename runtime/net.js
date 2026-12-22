@@ -253,6 +253,7 @@ export function connectRoom(engine, { url, room = 'lobby', name, id, onStatus = 
       else if (m.t === 'player') playerObj(m.player)
       else if (m.t === 'leave') { const n = players.get(m.id)?.name; leave(m.id, m.host); onStatus(`${n || 'a player'} left (${players.size} here)`) }
       else if (m.t === 'state') apply(m)
+      else if (m.t === 'chat') engine.chat?.hear({ by: players.get(m.from) || null, name: players.get(m.from)?.name, text: String(m.text || '').slice(0, 500), channel: m.channel })
       else if (m.t === 'full') onStatus('the room is full')
     }
     ws.onclose = () => {
@@ -269,6 +270,7 @@ export function connectRoom(engine, { url, room = 'lobby', name, id, onStatus = 
   return {
     stats,
     players,
+    say(l) { if (ws?.readyState === 1) ws.send(JSON.stringify({ t: 'chat', text: l.text, channel: l.channel })) },
     get id() { return myId },
     get host() { return host },
     get isHost() { return isHost() },

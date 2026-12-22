@@ -60,10 +60,14 @@ export function defaultFor(type) {
   if (type === 'range') return { value: 0, min: 0, max: 1 }
   return 0
 }
+const WHOLE = { u8: [0, 255], u16: [0, 65535], u32: [0, 4294967295], i8: [-128, 127], i16: [-32768, 32767], i32: [-2147483648, 2147483647] }
 function coerce(type, value) {
+  // a whole number is held in its type's range, its fraction dropped; what is no number reads 0
+  if (typeof type === 'string' && WHOLE[type] && value !== undefined) { const [lo, hi] = WHOLE[type], v = Math.trunc(Number(value)); return v > hi ? hi : v < lo ? lo : v || 0 }
   if (INPUT_TYPES.has(type)) return value && typeof value === 'object' && !Array.isArray(value) ? value : inputValue(type)
   if (value === undefined) return defaultFor(type)
   if (type === 'vec2f') return vec('xy', value, 2)
+  if (type === 'position' && value?.length >= 4) return vec('at', value, 4) // [space, x, y, z]
   if (type === 'vec3f' || type === 'position') return vec('xyz', value, 3)
   if (type === 'vec4f' || type === 'quat') return vec('xyzw', value, 4)
   if (typeof type === 'string') {
@@ -84,6 +88,7 @@ export const world = {
   endedNext: new Map(),
   site: '', // the tool or property currently stepping, for changed()
   nextId: 1,
+  scope: '', // a folder's own tools, while they step, see only things with a property of that folder
 }
 export const time = { now: 0, scale: 1 }
 
@@ -133,6 +138,8 @@ function makeToucher(thing, name) { return { touch() { thing.__v[name] = ++world
 // A property object reports writes, so changed() can see them.
 function watch(obj, thing, name) {
   return new Proxy(obj, {
+    // (what an avatar wears over its own is a list from the start, so a game can put one garment in its place)
+    get(o, k) { if (k === 'wears' && name === 'avatar' && o.wears === undefined) o.wears = []; return o[k] },
     set(o, k, v) {
       const def = world.defs.get(name)
       const type = def?.schema && typeof def.schema === 'object' ? def.schema[k] : undefined
@@ -224,7 +231,7 @@ function setProp(t, name, value) {
   const had = raw.__props.has(name)
   if (had && BUILTIN[name] && Array.isArray(value)) { // writing a whole vector in place
     const cur = raw[name]
-    for (let i = 0; i < cur.length; i++) cur[i] = Number(value[i] ?? cur[i])
+    for (let i = 0; i < cur.length; i++) cur[i] = i === 0 && name === 'at' && value[0] && typeof value[0] === 'object' ? value[0] : Number(value[i] ?? cur[i])
   } else if (had && value && typeof value === 'object' && !Array.isArray(value) && typeof world.defs.get(name)?.schema === 'object') {
     raw[name] = propValue(name, { ...plain(raw[name]), ...value }, t)
   } else raw[name] = propValue(name, value, t)
@@ -293,13 +300,16 @@ function* each(...names) {
   // thing gains or loses a property, as most steps read the same sets many times
   let snap = snaps.get(smallest)
   if (!snap || snap.at !== members) snaps.set(smallest, (snap = { at: members, list: [...smallest] }))
-  const list = snap.list, one = names.length === 1
-  for (let i = 0; i < list.length; i++) { const t = list[i]; if (t.__alive && (one || names.every((n) => t.__raw.__props.has(n)))) yield t }
+  const list = snap.list, one = names.length === 1, scope = world.scope
+  for (let i = 0; i < list.length; i++) { const t = list[i]; if (scope && !hasFolder(t.__raw, scope)) continue; if (t.__alive && (one || names.every((n) => t.__raw.__props.has(n)))) yield t }
 }
 let members = 0
 const snaps = new WeakMap()
 
 export function* changed(...names) {
+  // changed(n, a, ...): once each time a number of a's crosses a multiple of n (0: at any change)
+  if (typeof names[0] === 'number') { yield* crossed(names[0], names.slice(1)); return }
+  names = names.map((n) => String(n).split('.')[0]) // "physics/body.mass": a field's change is its property's
   const key = world.site + '|' + names.join(',')
   const since = world.cursors.get(key) ?? 0
   const now = world.version
@@ -307,17 +317,72 @@ export function* changed(...names) {
   for (const t of having(...names)) if (names.some((n) => (t.__raw.__v[n] ?? 0) > since)) yield t
 }
 
+const crossings = new Map() // call site -> things -> what each stood at
+function* crossed(n, names) {
+  const key = world.site + '|' + n + '|' + names.join(',')
+  let seen = crossings.get(key)
+  if (!seen) crossings.set(key, (seen = new WeakMap()))
+  const nums = (v) => (typeof v === 'number' ? [v] : v && typeof v === 'object' ? Object.values(v).filter((x) => typeof x === 'number') : [])
+  const bare = names.map((x) => String(x).split('.')[0])
+  for (const t of having(...bare)) {
+    const now = names.flatMap((x) => { const [p, f] = String(x).split('.'); return nums(f ? t[p]?.[f] : t[p]) }).map((v) => (n > 0 ? Math.floor(v / n) : v)).join()
+    if (seen.get(t.__raw) !== now) { seen.set(t.__raw, now); yield t }
+  }
+}
+// watch(thing, fn): fn(thing) after each write to it, until it is gone. Answers what stops it.
+const watches = new Set()
+export function watchThing(t, fn) { const w = { t, fn, v: 0 }; watches.add(w); return () => watches.delete(w) }
+export function tellWatches(record = () => {}) {
+  for (const w of watches) {
+    if (!w.t.__alive) { watches.delete(w); continue }
+    let v = 0
+    for (const k in w.t.__v) if (w.t.__v[k] > v) v = w.t.__v[k]
+    if (w.v && v > w.v) { try { w.fn(w.t) } catch (e) { record(e) } }
+    w.v = v || 1
+  }
+}
+
+// ---- where a thing is in the world: its own at, or, on a body it rides, that body's at and turn with
+// its own place and turn on it. out: [space, x, y, z, rotation y, x, z], as worldPosition of lib/space
+const turnY = (p, a) => { const c = Math.cos(a), s = Math.sin(a); return [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c] }
+const turnX = (p, a) => { const c = Math.cos(a), s = Math.sin(a); return [p[0], p[1] * c - p[2] * s, p[1] * s + p[2] * c] }
+const turnZ = (p, a) => { const c = Math.cos(a), s = Math.sin(a); return [p[0] * c - p[1] * s, p[0] * s + p[1] * c, p[2]] }
+export const turnBy = (p, r) => (r ? turnY(turnX(turnZ(p, r[2] || 0), r[0] || 0), r[1] || 0) : p)
+export function worldPosition(t, out = new Float64Array(7), deep = 0) {
+  const a = t?.at, r = t?.rotation
+  if (!a) return out
+  const on = a[0]
+  if (on && typeof on === 'object' && deep < 8) {
+    const base = worldPosition(on, new Float64Array(7), deep + 1), br = [base[5], base[4], base[6]]
+    const p = turnBy([a[1], a[2], a[3]], br)
+    out[0] = base[0]; out[1] = base[1] + p[0]; out[2] = base[2] + p[1]; out[3] = base[3] + p[2]
+    if (!r || (!r[0] && !r[1] && !r[2])) { out[4] = base[4]; out[5] = base[5]; out[6] = base[6] }
+    else {
+      // both turns as one: where its axes go
+      const f = turnBy(turnBy([0, 0, 1], r), br), u = turnBy(turnBy([0, 1, 0], r), br), x = turnBy(turnBy([1, 0, 0], r), br)
+      out[5] = Math.asin(Math.max(-1, Math.min(1, -f[1]))); out[4] = Math.atan2(f[0], f[2]); out[6] = Math.atan2(x[1], u[1])
+    }
+    return out
+  }
+  out[0] = typeof on === 'number' ? on : 0; out[1] = a[1]; out[2] = a[2]; out[3] = a[3]
+  out[4] = r ? r[1] : 0; out[5] = r ? r[0] : 0; out[6] = r ? r[2] : 0
+  return out
+}
+const NEAR = new Float64Array(7), FROM = new Float64Array(7)
+
 export function* near(t, reach, ...names) {
   let space, x, y, z
   if (Array.isArray(t) && !t.__raw) [space, x, y, z] = t
-  else { const a = t.at; if (!a) return; space = a.space; x = a.x; y = a.y; z = a.z }
+  else { if (!t?.at) return; [space, x, y, z] = worldPosition(t, FROM) }
   const r2 = reach * reach
   const pool = names.length ? having(...names) : world.things
   for (const o of pool) {
     if (o === t) continue
-    const b = o.at
-    if (!b || b.space !== space) continue
-    const dx = b.x - x, dy = b.y - y, dz = b.z - z
+    const a = o.at
+    if (!a) continue
+    const b = typeof a[0] === 'object' && a[0] ? worldPosition(o, NEAR) : a // (one that rides another is where that one takes it)
+    if (b[0] !== space) continue
+    const dx = b[1] - x, dy = b[2] - y, dz = b[3] - z
     if (dx * dx + dy * dy + dz * dz <= r2) yield o
   }
 }
@@ -340,6 +405,8 @@ export function reset() {
 // intersecting([space, x0, y0, z0, x1, y1, z1, radius], ...properties): the things with those
 // properties whose box (at, size, rotation) the capsule from (x0,y0,z0) to (x1,y1,z1) touches.
 export function* intersecting(cap, ...names) {
+  // [space, x, y, z, side]: in a cube
+  if (cap.length === 5) { const h = cap[4] / 2; for (const t of having(...names)) { const a = t.at, s = t.size || [1, 1, 1]; if (a && a[0] === cap[0] && Math.abs(a[1] - cap[1]) <= h + s[0] / 2 && Math.abs(a[2] - cap[2]) <= h + s[1] / 2 && Math.abs(a[3] - cap[3]) <= h + s[2] / 2) yield t } return }
   const [sp, x0, y0, z0, x1, y1, z1, r = 0] = cap
   for (const t of having(...names)) {
     const a = t.at
@@ -366,4 +433,9 @@ export function* intersecting(cap, ...names) {
     for (let i = 0; i < 24; i++) { const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3; if (d2(m1) <= d2(m2)) hi = m2; else lo = m1 }
     if (Math.min(d2((lo + hi) / 2), d2(0), d2(1)) <= r * r) yield t
   }
+}
+
+// what a write like `t.shape.box = v` becomes (puts.js)
+export function putIn(on, folder, name) {
+  return { set v(x) { if (on?.__raw && on[folder] === undefined) on[folder + '/' + name] = x; else on[folder][name] = x } }
 }
