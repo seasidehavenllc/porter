@@ -280,7 +280,7 @@ export function buildMesh(fn, thing, lod = 0) {
   let pos = new Float32Array(3 * 4096), vals = null, width = -1, rawN = 0
   const m = {
     vertex: (x, y, z, ...rest) => {
-      if (width < 0) { width = rest.length; vals = new Float32Array(Math.max(1, width) * 4096) }
+      if (width < 0) { width = rest.length; vals = vals && vals.length >= width ? vals : new Float32Array(Math.max(1, width) * 4096) }
       if ((rawN + 1) * 3 > pos.length) { const b = new Float32Array(pos.length * 2); b.set(pos); pos = b }
       if ((rawN + 1) * width > vals.length) { const b = new Float32Array(vals.length * 2); b.set(vals); vals = b }
       pos[rawN * 3] = x; pos[rawN * 3 + 1] = y; pos[rawN * 3 + 2] = z
@@ -303,20 +303,22 @@ export function buildMesh(fn, thing, lod = 0) {
       }
     },
   }
+  m.corners = () => rawN
+  m.redo = () => { rawN = 0; width = -1 }
   m.builder = createBuilder(out)
   fn(m, lod, thing)
   // raw corners: flat normals, the thing's color; their own values kept beside them (extra.at(v): the values
   // of corner v, or null for one the builder made)
   let extra = null
   if (rawN) {
-    const from = out.vertices, tris = Math.floor(rawN / 3), v20 = new Float32Array(STRIDE)
-    v20.set([1, 1, 1, 1, 0, 0, 0, 0, 0.8, 0, 1, 0, 0, 0], 6)
-    const P = (i) => [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]]
-    for (let t = 0; t < tris; t++) {
-      const a = P(t * 3), b = P(t * 3 + 1), c = P(t * 3 + 2)
-      const n = norm(cross(sub(b, a), sub(c, a)))
-      for (const q of [a, b, c]) { v20[0] = q[0]; v20[1] = q[1]; v20[2] = q[2]; v20[3] = n[0]; v20[4] = n[1]; v20[5] = n[2]; out.push20(v20) }
+    const from = out.vertices, tris = Math.floor(rawN / 3), look = [1, 1, 1, 1, 0, 0, 0, 0, 0.8, 0, 1, 0, 0, 0]
+    const all = new Float32Array(out.n + tris * 3 * STRIDE); all.set(out.array); out.a = all
+    for (let t = 0, i = 0, o = out.n; t < tris; t++, i += 9) {
+      const ax = pos[i], ay = pos[i + 1], az = pos[i + 2], ux = pos[i + 3] - ax, uy = pos[i + 4] - ay, uz = pos[i + 5] - az, vx = pos[i + 6] - ax, vy = pos[i + 7] - ay, vz = pos[i + 8] - az
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1
+      for (let c = 0; c < 9; c += 3, o += STRIDE) { all[o] = pos[i + c]; all[o + 1] = pos[i + c + 1]; all[o + 2] = pos[i + c + 2]; all[o + 3] = nx / l; all[o + 4] = ny / l; all[o + 5] = nz / l; for (let q = 0; q < 14; q++) all[o + 6 + q] = look[q] }
     }
+    out.n = all.length
     const kept = vals.subarray(0, tris * 3 * width)
     extra = { from, width, vals: kept, at(v) { return v < from ? null : kept.subarray((v - from) * width, (v - from + 1) * width) } }
   }

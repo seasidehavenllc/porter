@@ -92,6 +92,30 @@ function coarser(arr, pk, cell) {
   }
   return out.slice(0, Math.max(o, stride * 3))
 }
+// A still thing's shape made coarser for the far: corners in one cell come together, triangles that fold away are left
+// out, and each that stays keeps its own look (color, normal). Cells are parts of the shape's own reach
+const SCENE_CELL = [1 / 512, 1 / 256, 1 / 128, 1 / 64, 1 / 32]
+export function thinner(arr, stride, cell) {
+  const s4 = stride / 4, f = new Float32Array(arr.buffer, arr.byteOffset, arr.byteLength / 4), u = new Uint32Array(arr.buffer, arr.byteOffset, arr.byteLength / 4), n = Math.floor(f.length / s4 / 3) * 3
+  let bits = 4; while (1 << bits < n * 1.5) bits++
+  const table = new Int32Array(1 << bits).fill(-1), mask = (1 << bits) - 1, rep = new Int32Array(n), cells = new Int32Array(n * 3)
+  for (let v = 0; v < n; v++) {
+    const x = (cells[v * 3] = Math.round(f[v * s4] / cell)), y = (cells[v * 3 + 1] = Math.round(f[v * s4 + 1] / cell)), z = (cells[v * 3 + 2] = Math.round(f[v * s4 + 2] / cell))
+    let h = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & mask, r
+    while ((r = table[h]) >= 0 && (cells[r * 3] !== x || cells[r * 3 + 1] !== y || cells[r * 3 + 2] !== z)) h = (h + 1) & mask
+    rep[v] = r < 0 ? (table[h] = v) : r
+  }
+  const out = new Uint32Array(n * s4); let o = 0
+  for (let t = 0; t < n; t += 3) {
+    if (rep[t] === rep[t + 1] || rep[t + 1] === rep[t + 2] || rep[t] === rep[t + 2]) continue
+    out.set(u.subarray(t * s4, (t + 3) * s4), o * s4)
+    for (let c = 0; c < 3; c++, o++) for (let q = 0; q < 3; q++) out[o * s4 + q] = u[rep[t + c] * s4 + q]
+  }
+  return out.slice(0, o * s4)
+}
+// does a mesh function read how fine it is asked to be? One that names its lod and never uses it makes one shape for all
+const heedsLod = (fn) => { try { const src = String(fn), a = /^[^(]*\(([^(){}\[\]=]*)\)/.exec(src); if (!a) return true; const w = a[1].split(',')[1]?.trim(); return !w || /\barguments\b/.test(src) || new RegExp('(^|[^\\w$])' + w.replace(/\$/g, '\\$') + '($|[^\\w$])').test(src.slice(a[0].length)) } catch { return true } }
+const heeds = new WeakMap()
 const cornered = (art) => art && typeof art.mesh === 'function' && art.attributes && 'bones' in art.attributes && 'tone' in art.attributes && 'weights' in art.attributes
 function cornerArt(art) {
   try { bodyOfArt(typeof art.body === 'function' ? art.body() : art.body) } catch { bodyOfArt(null) }
@@ -138,28 +162,24 @@ function ownArt(art) {
       // the game's own art makes the person, from their description: where the thing names a file of the
       // game's (people/x.json), its text is handed over, as the game's own host does. Only what a game's art
       // cannot make at all is the porter's figure of their description
-      const own = m.vertex
-      let made = []
       // (made once, out here: a game may keep what it is handed, and these must hold no person's corners)
       m.table = noTable; m.dye = noDye
       const av = t?.avatar, text = describe(av?.drawn)
       // (seen through, not copied: a mesh is kept by what of its thing it reads, and a copy reads it all)
       const seen = text && av && typeof av === 'object' ? new Proxy(t, { get: (o, k) => (k === 'avatar' ? new Proxy(av, { get: (a, q) => (q === 'drawn' ? text : a[q]) }) : o[k]) }) : t
-      m.vertex = (...a) => { made.push(a) }
-      try { art.mesh(m, lod, seen) } catch (e) { made.length = 0; if (!ownArt.told) { ownArt.told = true; console.warn('porter: avatar/art: ' + (e?.message || e)) } }
-      m.vertex = own
+      try { art.mesh(m, lod, seen) } catch (e) { m.redo(); if (!ownArt.told) { ownArt.told = true; console.warn('porter: avatar/art: ' + (e?.message || e)) } }
       let P = null
-      if (made.length < 300) try { P = JSON.parse(text || 'null') } catch { P = null }
+      if (m.corners() < 300) try { P = JSON.parse(text || 'null') } catch { P = null }
       if (P) {
+        m.redo()
         const r = rigOf(t), k = r.box || 1, J = r.J.map((p) => p.map((x) => x / k))
         for (const c of figure(P, J)) {
           const f = { normal: [...c.normal, 1], tone: [...c.tone, c.matter / 255], tone2: [...c.tone, 0], uv: c.uv, bones: c.bones, weights: c.weights, more: [0, 0, 0, 0], cast: [0, 0, 0, 0], polish: [...c.smooth, 0], fit: [0, 0, 0, 0] }
           const rest = []
           names.forEach((n, i) => { const v = f[n] || []; for (let q = 0; q < sizes[i]; q++) rest.push(v[q] ?? 0) })
-          own(c.at[0] / 1.8, c.at[1] / 1.8 - 0.5, c.at[2] / 1.8, ...rest)
+          m.vertex(c.at[0] / 1.8, c.at[1] / 1.8 - 0.5, c.at[2] / 1.8, ...rest)
         }
-      } else for (const a of made) own(...a)
-      made = null
+      }
       m.who = true
     },
   }
@@ -169,7 +189,7 @@ const STILL_RIG = { ...rig('model:still', { all: { at: [0, 0, 0] } }), upright: 
 RIGS.delete('model:still') // (it is no game's)
 const noTable = () => null, noDye = () => {}
 
-export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imported = [], emits = false, onError = () => {} }) {
+export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imported = [], emits = false, onError = () => {}, onProgress = () => {} }) {
   descriptions(data)
   if (!navigator.gpu) throw new Error('WebGPU is not available in this browser')
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
@@ -239,14 +259,15 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   let slotSize = BASE_FIELDS
   const QCAP = 256
   if (shadows) for (const it of topLevel(SUN_REACH)) if (!pool.has(it.name)) pool.set(it.name, it)
-  const fieldWriters = [] // [offset, (t) => number]
+  // by property, [offset, (t) => number]: a thing without the property costs nothing but its empty row
+  const writersOf = new Map(), writersFor = (n) => writersOf.get(n) || writersOf.set(n, []).get(n)
   const accessors = []
   for (const [name, def] of world.defs) {
     const base = name.replace(/\//g, '_')
     const sch = def.schema
     const want = (id) => allIds.has(id)
     if (typeof sch === 'string') {
-      if (want(base)) { const o = slotSize++; fieldWriters.push([o, (t) => num(t[name])]); accessors.push(`fn ${base}(k: Thing) -> f32 { return F_(k, ${o}u); }`) }
+      if (want(base)) { const o = slotSize++; writersFor(name).push([o, (t) => num(t[name])]); accessors.push(`fn ${base}(k: Thing) -> f32 { return F_(k, ${o}u); }`) }
       continue
     }
     if (!sch || typeof sch !== 'object') continue
@@ -257,14 +278,14 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
         const parts = ['x', 'y', 'z', 'w'].slice(0, n)
         if (!parts.some((p) => want(`${id}_${p}`)) && !want(id)) continue
         const o = slotSize; slotSize += n
-        parts.forEach((p, i) => { fieldWriters.push([o + i, (t) => num(t[name]?.[f]?.[i] ?? t[name]?.[f]?.[p])]); accessors.push(`fn ${id}_${p}(k: Thing) -> f32 { return F_(k, ${o + i}u); }`) })
+        parts.forEach((p, i) => { writersFor(name).push([o + i, (t) => num(t[name]?.[f]?.[i] ?? t[name]?.[f]?.[p])]); accessors.push(`fn ${id}_${p}(k: Thing) -> f32 { return F_(k, ${o + i}u); }`) })
         accessors.push(`fn ${id}(k: Thing) -> vec${n}f { return vec${n}f(${parts.map((_, i) => `F_(k, ${o + i}u)`).join(', ')}); }`)
       } else if (type === 'range') {
         // a range: its value, min and max, read as name_field_value(k) and so on
         for (const part of ['value', 'min', 'max']) {
           if (!want(`${id}_${part}`) && !(part === 'value' && want(id))) continue
           const o = slotSize++
-          fieldWriters.push([o, (t) => { const r = t[name]?.[f]; return num(typeof r === 'object' && r ? r[part] : part === 'value' ? r : 0) }])
+          writersFor(name).push([o, (t) => { const r = t[name]?.[f]; return num(typeof r === 'object' && r ? r[part] : part === 'value' ? r : 0) }])
           accessors.push(`fn ${id}_${part}(k: Thing) -> f32 { return F_(k, ${o}u); }`)
           if (part === 'value' && want(id)) accessors.push(`fn ${id}(k: Thing) -> f32 { return F_(k, ${o}u); }`)
         }
@@ -273,14 +294,14 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
         if (!want(id)) continue
         const n = Math.min(Number(/\[(\d+)\]/.exec(type)[1]) || 1, 1024), w = /^vec([234])/.test(type) ? Number(type[3]) : 1
         const o = slotSize; slotSize += n * w
-        for (let i = 0; i < n; i++) for (let c = 0; c < w; c++) fieldWriters.push([o + i * w + c, (t) => { const e = t[name]?.[f]?.[i]; return num(w === 1 ? e : e?.[c] ?? e?.['xyzw'[c]]) }])
+        for (let i = 0; i < n; i++) for (let c = 0; c < w; c++) writersFor(name).push([o + i * w + c, (t) => { const e = t[name]?.[f]?.[i]; return num(w === 1 ? e : e?.[c] ?? e?.['xyzw'[c]]) }])
         const at = (c) => `F_(k, ${o + c}u + min(i, ${n - 1}u) * ${w}u)`
         accessors.push(w === 1 ? `fn ${id}(k: Thing, i: u32) -> f32 { return ${at(0)}; }` : `fn ${id}(k: Thing, i: u32) -> vec${w}f { return vec${w}f(${Array.from({ length: w }, (_, c) => at(c)).join(', ')}); }`)
       } else if (want(id)) {
         const o = slotSize++
-        if (type === 'thing') { fieldWriters.push([o, (t) => { const r = t[name]?.[f]; const s = r ? slotOf.get(r.__raw || r) : undefined; return s === undefined ? -1 : s /* none: -1, never thing 0 */ }]); accessors.push(`fn ${id}(k: Thing) -> Thing { return T_(F_(k, ${o}u)); }`) }
-        else if (type === 'time') { fieldWriters.push([o, (t) => num(t[name]?.[f]) % 3600]); accessors.push(`fn ${id}(k: Thing) -> f32 { return F_(k, ${o}u); }`) }
-        else { fieldWriters.push([o, (t) => num(t[name]?.[f])]); accessors.push(`fn ${id}(k: Thing) -> f32 { return F_(k, ${o}u); }`) }
+        if (type === 'thing') { writersFor(name).push([o, (t) => { const r = t[name]?.[f]; const s = r ? slotOf.get(r.__raw || r) : undefined; return s === undefined ? -1 : s /* none: -1, never thing 0 */ }]); accessors.push(`fn ${id}(k: Thing) -> Thing { return T_(F_(k, ${o}u)); }`) }
+        else if (type === 'time') { writersFor(name).push([o, (t) => num(t[name]?.[f]) % 3600]); accessors.push(`fn ${id}(k: Thing) -> f32 { return F_(k, ${o}u); }`) }
+        else { writersFor(name).push([o, (t) => num(t[name]?.[f])]); accessors.push(`fn ${id}(k: Thing) -> f32 { return F_(k, ${o}u); }`) }
       }
     }
   }
@@ -410,14 +431,22 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const bindFor = (cam, shade) => device.createBindGroup({ layout: layout0, entries: [{ binding: 0, resource: { buffer: cam } }, { binding: 1, resource: { buffer: thingBuf } }, { binding: 2, resource: { buffer: lampBuf } }, { binding: 3, resource: repeatSampler }, { binding: 4, resource: clampSampler }, { binding: 5, resource: { buffer: boneBuf } }, { binding: 6, resource: surf.color.createView({ dimension: '2d-array' }) }, { binding: 7, resource: surf.normal.createView({ dimension: '2d-array' }) }, { binding: 8, resource: surf.orm.createView({ dimension: '2d-array' }) }, { binding: 9, resource: linearSampler }, { binding: 10, resource: nearestSampler }, ...(shadows ? [{ binding: 11, resource: shade.createView() }, { binding: 12, resource: shadeSampler }] : [])] })
   const makeBind0 = () => { bind0 = bindFor(camBuf, shadeTex); if (shadows) bindSun = bindFor(sunBuf, noShade) }
   makeBind0()
-  if (surfaceNames.length) loadSurfaces(device, surfaceNames.map((n) => [n, surfacePaths.get(n)]), (m) => report('surfaces', m)).then((s2) => { surf = s2; makeBind0(); stats.surfaces = s2.loaded })
+  let looksIn = surfaceNames.length ? null : 0 // how many surfaces came, once they have
+  if (surfaceNames.length) loadSurfaces(device, surfaceNames.map((n) => [n, surfacePaths.get(n)]), (m) => report('surfaces', m)).then((s2) => { surf = s2; makeBind0(); looksIn = s2.loaded }, () => { looksIn = 0 })
+  // what is alike is made once: many of a game's files share one shader, and a phone takes long over each
+  const layouts1 = new Map(), modulesMade = new Map(), pipesMade = new Map()
+  let layoutsNamed = 0
+  const moduleOf = (code) => { let m = modulesMade.get(code); if (!m) { const module = device.createShaderModule({ code }); modulesMade.set(code, (m = { module, info: module.getCompilationInfo(), id: modulesMade.size })) } return m }
+  const pipeOf = (key, make) => { let p = pipesMade.get(key); if (!p) { pipesMade.set(key, (p = make())); p.catch(() => pipesMade.delete(key)) } return p }
   function group1(vars, stages) {
     const used = vars.map((n) => [n, resources.get(n)]).filter(([, r]) => r && r.kind !== 'sampler')
     // a stage may read eight storage buffers on a phone, two of them the porter's: with more than that, each is
     // shown only to the stage that reads it
     const st = stages && (used.filter(([, r]) => r.kind === 'storage').length > 6 || used.filter(([, r]) => r.kind === 'texture').length > 11) ? stages() : null
     const seenBy = (n) => (!st || st.corner.has(n) === st.pixel.has(n) ? VF : st.corner.has(n) ? GPUShaderStage.VERTEX : GPUShaderStage.FRAGMENT)
-    const layout = device.createBindGroupLayout({ entries: used.map(([n, r]) => ({ binding: r.binding, visibility: seenBy(n), ...(r.kind === 'texture' ? { texture: { viewDimension: r.view?.dimension || '2d', sampleType: r.sample || 'float' } } : { buffer: { type: r.kind === 'uniform' ? 'uniform' : 'read-only-storage' } }) })) })
+    const entries = used.map(([n, r]) => ({ binding: r.binding, visibility: seenBy(n), ...(r.kind === 'texture' ? { texture: { viewDimension: r.view?.dimension || '2d', sampleType: r.sample || 'float' } } : { buffer: { type: r.kind === 'uniform' ? 'uniform' : 'read-only-storage' } }) })), key = JSON.stringify(entries)
+    let layout = layouts1.get(key)
+    if (!layout) { layout = device.createBindGroupLayout({ entries }); layout.id_ = ++layoutsNamed; layouts1.set(key, layout) }
     const group = device.createBindGroup({ layout, entries: used.map(([, r]) => ({ binding: r.binding, resource: r.kind === 'texture' ? r.gpu.createView(r.view) : { buffer: r.gpu } })) })
     return { layout, group }
   }
@@ -537,9 +566,9 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     const composed = composeModule({ shaderText, pool, layout, vertexCount, placed: !!mod.placed, screen: !!mod.screen, corners: cornersOf(mod, vertexCount) }), vars = composed.vars
     // a slope (dpdx) asked for under an 'if' is allowed, as the game's own compiler allowed it
     const code = 'diagnostic(off, derivative_uniformity);\n' + composed.code
-    const module = device.createShaderModule({ code })
+    const made = moduleOf(code), module = made.module
     if (/[?&]gpudebug\b/.test(globalThis.location?.search || '')) console.log('porter storage ' + name + ' ' + (code.match(/var<storage/g) || []).length)
-    const info = await module.getCompilationInfo()
+    const info = await made.info
     const errs = info.messages.filter((m) => m.type === 'error')
     // fixes for what the game's own compiler allowed: '!x' on a number means x == 0; a name no
     // file defines gets a zero. Each fix is applied where the line lives: the file or a shared item.
@@ -617,21 +646,22 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     const attrs = vertexCount ? [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] : isStd ? (() => { let off = 3; return [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, ...layout.map((a, i) => { const r = { shaderLocation: i + 1, offset: off * 4, format: wide(a.format) }; off += formatComponents(a.format); return r })] })() : [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, ...pk.at.map((a, i) => ({ shaderLocation: i + 1, offset: a.off, format: a.format }))]
     if (vertexCount) layout.forEach((a, i) => attrs.push({ shaderLocation: i + 1, offset: 0, format: wide(a.format) }))
     const corners = [{ arrayStride: vertexCount ? 0 : isStd ? STRIDE * 4 : pk.stride, attributes: attrs }, { arrayStride: 8, stepMode: 'instance', attributes: [{ shaderLocation: 15, offset: 0, format: 'uint32x2' }] }, ...(mod.placed ? [{ arrayStride: 48, stepMode: 'instance', attributes: [12, 13, 14].map((l, i) => ({ shaderLocation: l, offset: i * 16, format: 'float32x4' })) }] : [])]
-    const pipeline = await device.createRenderPipelineAsync({
+    const alike = made.id + '|' + g1.layout.id_ + '|' + JSON.stringify([corners, mod.screen ? [format, blend || OVER] : blend || 0, P.topology, P.cullMode, !!mod.screen, P.depthWriteEnabled ?? !blend, P.depthCompare])
+    const pipeline = await pipeOf(alike, () => device.createRenderPipelineAsync({
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout0, g1.layout] }),
       vertex: { module, entryPoint: 'vs_', buffers: corners },
       fragment: { module, entryPoint: 'fs_', targets: [mod.screen ? { format, blend: blend || OVER } : { format: HDR, ...(blend ? { blend } : {}) }] },
       primitive: { topology: P.topology || 'triangle-list', cullMode: P.cullMode || 'none' },
       ...(mod.screen ? {} : { depthStencil: { format: 'depth24plus', depthWriteEnabled: P.depthWriteEnabled ?? !blend, depthCompare: P.depthCompare || 'less' } }),
-    })
+    }))
     // the same shape told as depth alone, for the sun's picture; what gives light or blends throws none
-    const shade = shadows && !blend && !mod.screen && P.depthCompare !== 'always' && P.depthWriteEnabled !== false && (!P.topology || P.topology === 'triangle-list') ? await device.createRenderPipelineAsync({
+    const shade = shadows && !blend && !mod.screen && P.depthCompare !== 'always' && P.depthWriteEnabled !== false && (!P.topology || P.topology === 'triangle-list') ? await pipeOf('sun|' + !!composed.cuts + alike, () => device.createRenderPipelineAsync({
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout0, g1.layout] }),
       vertex: { module, entryPoint: 'vs_', buffers: corners },
       ...(composed.cuts ? { fragment: { module, entryPoint: 'ks_', targets: [] } } : {}),
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 2 },
-    }).catch(() => null) : null
+    })).catch(() => null) : null
     return { pipeline, shade, group1: g1.group, isStd, layout, floats, pk, vertexCount, blend: !!blend, fallback }
   }
   const OVER = { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } }
@@ -653,8 +683,9 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const serial = typeof location !== 'undefined' && /[?&]gpudebug\b/.test(location.search)
   // Otherwise a few at a time: fifty pipelines compiled at once can take more memory than a phone's GPU
   // process may have, and losing it blacks out the whole view.
+  let preparedN = 0
   const ready = serial ? (async () => { for (const [n, m] of drawn) { console.log('porter render: building ' + n); await prepare(n, m); await device.queue.onSubmittedWorkDone() } })()
-    : (async () => { const queue = drawn.slice(); await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) { const [n, m] = queue.shift(); await prepare(n, m) } })) })()
+    : (async () => { const queue = drawn.slice(); await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) { const [n, m] = queue.shift(); await prepare(n, m); onProgress(++preparedN / drawn.length) } })) })()
 
   // land, drawn with the lib/mesh material
   const land = mods.get('land/ground')
@@ -795,6 +826,22 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     if (part.isStd) return m.std
     const { at, stride } = part.pk, n = m.std.length / STRIDE
     const buf = new ArrayBuffer(n * stride), dv = new DataView(buf), f = new Float32Array(buf)
+    // (a mesh all of raw corners, as a person is: each value goes straight from their buffer to its place)
+    if (m.extra && m.extra.from === 0 && m.extra.width >= at.reduce((k, a) => k + a.n, 0)) {
+      const E = m.extra.vals, W = m.extra.width, S = m.std, b8 = new Uint8Array(buf), i8 = new Int8Array(buf), slots = []
+      let ei = 0
+      for (const a of at) for (let q = 0; q < a.n; q++) slots.push([a.kind === 'unorm8' ? 0 : a.kind === 'uint8' ? 1 : a.kind === 'snorm8' ? 2 : a.kind === 'f32' ? 3 : 4, a.off + q * bytesOf[a.kind], ei++, put[a.kind]])
+      for (let v = 0; v < n; v++) { const s = v * STRIDE, o = v * stride; f[o >> 2] = S[s]; f[(o >> 2) + 1] = S[s + 1]; f[(o >> 2) + 2] = S[s + 2] }
+      for (const [how, off, e, w] of slots) for (let v = 0, o = off, k = e; v < n; v++, o += stride, k += W) {
+        const x = E[k]
+        if (how === 0) b8[o] = x <= 0 ? 0 : x >= 1 ? 255 : Math.round(x * 255)
+        else if (how === 1) b8[o] = x & 255
+        else if (how === 2) i8[o] = Math.round((x < -1 ? -1 : x > 1 ? 1 : x) * 127)
+        else if (how === 3) f[o >> 2] = x
+        else w(dv, o, x || 0)
+      }
+      return new Uint8Array(buf)
+    }
     for (let v = 0; v < n; v++) {
       const s = v * STRIDE, o = v * stride
       f[o >> 2] = m.std[s]; f[(o >> 2) + 1] = m.std[s + 1]; f[(o >> 2) + 2] = m.std[s + 2]
@@ -841,12 +888,28 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     for (const r of reads) { const [a, b] = r.split('\u0000'); const v = b === undefined ? t[a] : t[a]?.[b]; k += '|' + (v && typeof v === 'object' ? JSON.stringify(v, thingAsId) : v) }
     return k
   }
-  let builtNow = 0
+  let builtNow = 0, restTill = 0
   // lod: how fine a thing is made, 0 its finest to 3 its coarsest, by how large it is on the glass (a mesh that
   // takes no lod is made once). Each is kept by its own key; one not drawn for a while is let go.
+  // (all at once, as the shape is made: its corners are not kept)
+  function thinFrom(m, arr, stride, std) {
+    let reach = 0
+    for (let i = 0; i < std.length; i += STRIDE) reach = Math.max(reach, Math.abs(std[i]), Math.abs(std[i + 1]), Math.abs(std[i + 2]))
+    m.finer = []
+    let last = m
+    for (const c of SCENE_CELL) {
+      const a = thinner(last === m ? arr : last.arr, stride, c * reach), n = (a.length * 4) / stride
+      if (n < last.count * 0.85 && n >= 3) { const l = upload(a); l.count = n; l.arr = a; if (last !== m) last.arr = null; last = l }
+      m.finer.push([c * reach, last])
+    }
+    if (last !== m) last.arr = null
+    for (const [, l] of m.finer) if (l !== m) l.arr = null
+  }
+  const thinFor = (m, cell) => { let r = m; for (const [c, l] of m.finer) { if (c > cell) break; r = l } return r }
   function meshFor(name, mod, t, part, lod = 0) {
     const takesThing = mod.mesh.length >= 3
-    if (mod.mesh.length < 2) lod = 0
+    if (lod && name !== 'avatar') { let h = heeds.get(mod.mesh); if (h === undefined) heeds.set(mod.mesh, (h = mod.mesh.length >= 2 && heedsLod(mod.mesh))); if (!h) lod = 0 }
+    else if (mod.mesh.length < 2) lod = 0
     let reads = readsOf.get(name)
     let key = takesThing && reads ? keyOf(name, t, reads) : name
     let m = meshes.get(lod ? key + '#' + lod : key)
@@ -858,7 +921,9 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       const r = new Set()
       const built = buildMesh(mod.mesh, takesThing ? recordProxy(t, r) : undefined, lod)
       if (takesThing) { reads = [...new Set([...(reads || []), ...r])]; readsOf.set(name, reads); key = keyOf(name, t, reads) } // every read any thing of this mesh made: one thing's fewer reads must not unkey the others' meshes, or each frame rebuilds them
-      if (built) { const arr = pack(built, part); m = upload(arr); if (name === 'avatar' && !part.isStd) m.packed = arr; m.count = part.isStd ? arr.length / STRIDE : arr.byteLength / part.pk.stride; m.who = built.who; m.used = frameNo } else m = null
+      let made = null
+      if (built) { const arr = (made = pack(built, part)); m = upload(arr); if (name === 'avatar' && !part.isStd) m.packed = arr; m.count = part.isStd ? arr.length / STRIDE : arr.byteLength / part.pk.stride; m.who = built.who; m.used = frameNo } else m = null
+      if (m && name !== 'avatar' && !built.who && m.count > 6000 && mod.instances === undefined) thinFrom(m, made, part.isStd ? STRIDE * 4 : part.pk.stride, built.std)
       // a person: their coarser makings at once, from this one (a game's art makes one person at one fineness)
       if (m && name === 'avatar' && !part.isStd && !lod) {
         const arr = m.packed; m.packed = null
@@ -877,7 +942,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   // meshes not drawn for a while (some 20 seconds of frames) give their memory back: a phone has little of it
   let frameNo = 0
   function letGo() {
-    for (const [k, m] of meshes) if (m && m.buf && frameNo - (m.used || 0) > 1200) { m.buf.destroy(); meshes.delete(k) }
+    for (const [k, m] of meshes) if (m && m.buf && frameNo - (m.used || 0) > 1200) { m.buf.destroy(); for (const l of new Set((m.finer || []).map((x) => x[1]))) if (l !== m) l.buf.destroy(); meshes.delete(k) }
   }
 
   // Drawn things are solid by their own shape: physics asks for a thing's triangles (unit box) by
@@ -982,6 +1047,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       d[o + 7] = e[0]; d[o + 8] = e[1]; d[o + 9] = e[2]
     }
   }
+  let emptyRow = null
   function fillThings() {
     worn = []
     slotOf.clear()
@@ -990,17 +1056,19 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     const need = Math.max(4, i) * slotSize
     if (slotData.length < need) slotData = new Float32Array(need * 1.5 | 0)
     i = 0
-    for (const t of world.things) {
-      const o = i++ * slotSize, d = slotData
+    if (emptyRow?.length !== slotSize) { emptyRow = new Float32Array(slotSize); for (const list of writersOf.values()) for (const [off, f] of list) { try { emptyRow[off] = f({}) } catch {} } }
+    for (const thing of world.things) {
+      const o = i++ * slotSize, d = slotData, t = thing.__raw || thing
+      d.set(emptyRow, o)
       const a = t.at, s = t.size, r = t.rotation, c = t.color, v = t.velocity
-      if (a && typeof a[0] === 'object' && a[0]) { worn.push([t, o, a[0]]); d[o] = spaceOf(t); d[o + 1] = d[o + 2] = d[o + 3] = 0 }
+      if (a && typeof a[0] === 'object' && a[0]) { worn.push([thing, o, a[0]]); d[o] = spaceOf(thing); d[o + 1] = d[o + 2] = d[o + 3] = 0 }
       else if (a) { d[o] = a[0]; d[o + 1] = a[1]; d[o + 2] = a[2]; d[o + 3] = a[3] } else { d[o] = d[o + 1] = d[o + 2] = d[o + 3] = 0 }
       d[o + 4] = s ? s[0] : 1; d[o + 5] = s ? s[1] : 1; d[o + 6] = s ? s[2] : 1
       d[o + 7] = r ? r[0] : 0; d[o + 8] = r ? r[1] : 0; d[o + 9] = r ? r[2] : 0
       if (c) { d[o + 10] = c[0]; d[o + 11] = c[1]; d[o + 12] = c[2]; const rgb = oklch(c[0], c[1], c[2]); d[o + 13] = rgb[0]; d[o + 14] = rgb[1]; d[o + 15] = rgb[2] } else { d[o + 10] = 0.8; d[o + 11] = 0; d[o + 12] = 0; d[o + 13] = d[o + 14] = d[o + 15] = 0.6 }
       d[o + 16] = playerNum(t.player)
       d[o + 17] = v ? v[0] : 0; d[o + 18] = v ? v[1] : 0; d[o + 19] = v ? v[2] : 0; d[o + 20] = -1
-      for (const [off, f] of fieldWriters) { try { d[o + off] = f(t) } catch { d[o + off] = 0 } }
+      for (const p of t.__props) { const list = writersOf.get(p); if (list) for (let q = 0; q < list.length; q++) { const w = list[q]; try { d[o + w[0]] = w[1](t) } catch { d[o + w[0]] = 0 } } }
     }
     slotCount = need
   }
@@ -1082,7 +1150,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   let instBuf = null, instCap = 0
   const inst = { a: new Uint32Array(4096), n: 0 }
   const pushInst = (slot, i) => { if (inst.n + 2 > inst.a.length) { const b = new Uint32Array(inst.a.length * 2); b.set(inst.a); inst.a = b } inst.a[inst.n++] = slot; inst.a[inst.n++] = i }
-  const stats = {}
+  const stats = { get ready() { return looksIn !== null }, get surfaces() { return looksIn || 0 } }
   let detail = 1
   // render scale: ?scale=0.5 draws at half resolution (slow GPUs, phones)
   const renderScale = Math.min(2, Math.max(0.25, Number(new URLSearchParams(location.search).get('scale')) || 1))
@@ -1126,7 +1194,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     const now = performance.now(), dt = now - lastT; lastT = now
     if (fixedScale || dt <= 0 || dt > 250) return
     if (dt > 18.5) { slow++; quick = 0 } else if (dt < 17.2) { quick++; slow = Math.max(0, slow - 1) }
-    if (slow > 20) { dyn = Math.max(floor, dyn * 0.88); slow = 0 }
+    // (below the floor only where a picture still takes far too long: under 40 a second)
+    if (slow > 20) { dyn = Math.max(dt > 25 ? Math.min(1, devicePixelRatio) : Math.min(floor, dyn), dyn * 0.88); slow = 0 }
     else if (quick > 180) { dyn = Math.min(Math.min(2, devicePixelRatio), dyn * 1.06); quick = 0 }
   }
   // the ray from the eye through a place on the glass (css pixels): where it starts and the way it goes
@@ -1141,6 +1210,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   }
   // a thing whose file says pointerEvents "none" is not what a pointer is on
   const unpointed = (t) => { let shown = false; for (const p of t.__props || []) { const m = mods.get(p); if (m && ('mesh' in m || 'vertexCount' in m || 'model' in m)) { if (m.pointerEvents !== 'none') return false; shown = true } } return shown }
+  const costly = /[?&]gpudebug\b/.test(globalThis.location?.search || '')
   function frame(me) {
     pace(); stats.scale = +dyn.toFixed(2)
     const sc = fixedScale ? devicePixelRatio * renderScale : dyn
@@ -1260,7 +1330,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
         else {
           const lod = lodOf(t, mod)
           if (lod < 0) continue
-          m = meshFor(name, mod, t, part, lod); if (!m) continue; if (m.who) addBones(t, rigOf(t), slotOf.get(t.__raw || t))
+          m = meshFor(name, mod, t, part, lod); if (!m) continue; if (m.finer) { const a = t.at, z = t.size, B = mod.bounds, own = Array.isArray(z) ? Math.hypot(z[0] || 1, z[1] || 1, z[2] || 1) / 2 : 1, big = Array.isArray(z) ? Math.max(z[0] || 1, z[1] || 1, z[2] || 1) : 1; if (a && typeof a[0] !== 'object' && !flat) { const r = Math.max(own, typeof B === 'number' ? B / 2 : Array.isArray(B) ? Math.hypot(B[0] || 0, B[2] || 0) / 2 : 0); m = thinFor(m, Math.max(0, Math.hypot(a[1] - at[0], a[2] - at[1], a[3] - at[2]) - r) / pxPerRad / big) } } if (m.who) addBones(t, rigOf(t), slotOf.get(t.__raw || t))
         }
         if ((RIGS.size || mod.modelRig) && !m.who) addRig(t, slotOf.get(t.__raw || t), mod.modelRig === true ? STILL_RIG : mod.modelRig)
         let g = groups.get(m)
@@ -1278,7 +1348,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     }
     // (who is out of sight is made ready meanwhile, one a frame, so none waits to be made as they come into it)
     builtNow = 0
-    for (const [name, mod, t, part] of later) { if (builtNow) break; meshFor(name, mod, t, part) }
+    // (and after one is made, some pictures go by free of it: a making takes many pictures' time)
+    if (performance.now() >= restTill) for (const [name, mod, t, part] of later) { const t0 = performance.now(); meshFor(name, mod, t, part); if (builtNow) { restTill = performance.now() + (performance.now() - t0) * 3; break } }
     if (landPart && land3) for (const m of land3.gather(space, at, sides, fw)) { const first = inst.n / 2; pushInst(0xffffffff, 0); opaque.push([landPart, m, first, 1]) }
     else if (landPart && land?.column) {
       const cx = Math.floor(at[0] / CH), cz = Math.floor(at[2] / CH), RR = 6
@@ -1314,6 +1385,11 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     const bytes = inst.n * 4
     if (bytes > instCap) { instBuf?.destroy(); instCap = Math.max(bytes, instCap * 2, 65536); instBuf = device.createBuffer({ size: instCap, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }) }
     if (bytes) device.queue.writeBuffer(instBuf, 0, inst.a, 0, inst.n)
+
+    // what a picture costs, and which parts the most of it (the port's own checks read this)
+    let tris = 0; for (const it of opaque) tris += it[0] ? (it[1].count * it[3]) / 3 : 0; for (const it of blended) if (it) tris += (it[1].count * it[3]) / 3
+    stats.triangles = Math.round(tris); stats.built = builtNow
+    if (costly) { const by = new Map(), names = new Map([...parts].map(([n, q]) => [q, n])); for (const it of [...opaque, ...blended]) if (it) { const k = names.get(it[0]) || (it[0] === landPart ? 'the land' : it[0] === scatterPart ? 'scatter' : '?'), o = by.get(k) || [0, 0, 0]; o[0] += Math.round((it[1].count * it[3]) / 3); o[1]++; o[2] += it[3]; by.set(k, o) } stats.costs = [...by].sort((x, y) => y[1][0] - x[1][0]).slice(0, 14) }
 
     const encd = device.createCommandEncoder()
     passes?.run(encd, bind0)
