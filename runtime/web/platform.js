@@ -2,6 +2,7 @@
 // into the shared input state; and the pointer and canvas globals.
 const PAD = ['PadA', 'PadB', 'PadX', 'PadY', 'PadLB', 'PadRB', 'PadLT', 'PadRT', 'PadBack', 'PadStart', 'PadL3', 'PadR3', 'PadUp', 'PadDown', 'PadLeft', 'PadRight']
 
+import { pressAt } from './boxes.js'
 export function attachInput(state, canvasEl, pointer, canvas, pointers = [pointer]) {
   // pointers: each finger on the glass, wherever it landed (a button's too), with how far it moved
   // since the last frame; games read them to aim by dragging from a held button. The mouse alone else.
@@ -34,7 +35,7 @@ export function attachInput(state, canvasEl, pointer, canvas, pointers = [pointe
   addEventListener('keyup', (e) => release(e.code))
   addEventListener('blur', () => { for (const c of [...state.held]) release(c) })
 
-  const fromBox = (e) => e.target !== canvasEl && e.target.closest?.('[class^="pb"]')?.__thing?.press !== undefined
+  const fromBox = (e) => e.target !== canvasEl && pressAt(e.target) !== null
   addEventListener('pointerdown', (e) => {
     pointer.touch = e.pointerType === 'touch'
     if (fromBox(e)) return
@@ -80,7 +81,7 @@ export function attachInput(state, canvasEl, pointer, canvas, pointers = [pointe
     t.x = cx; t.y = cy
   }
   if (TOUCH) {
-    const onButton = (el) => el?.closest?.('[class^="pb"]')?.__thing?.press !== undefined
+    const onButton = (el) => pressAt(el) !== null
     // what is on the glass now, from the event's own list: anything else lifted, whatever was lost
     const mend = (e) => {
       const live = new Set([...e.touches].map((t) => t.identifier))
@@ -197,7 +198,23 @@ export function turnedPicture() {
 }
 // A game's menu: a box it lays above its play (z-index 100 or more) over half the glass or more, on the glass now
 // (a pause button is laid as high, but small)
+let shown = false, from = 0
+// has the game put anything on the glass yet? (one that puts nothing there has begun by 20 seconds)
+export function begun() {
+  if (shown) return true
+  const now = performance.now(); from ||= now
+  if (now - from > 20000) return (shown = true)
+  for (const el of topBoxes()) { const r = el.getBoundingClientRect(); if (r.width * r.height > 0 && getComputedStyle(el).visibility !== 'hidden') return (shown = true) }
+  return false
+}
+let upAt = -1e9, up = false
+// (asking a box its style costs the page its layout: ten times a second is soon enough)
 export function menuUp() {
+  const now = performance.now()
+  if (now - upAt > 100) { upAt = now; up = menuNow() }
+  return up
+}
+function menuNow() {
   for (const el of topBoxes()) {
     const s = getComputedStyle(el)
     if (!(+s.zIndex >= 100) || s.display === 'none' || s.visibility === 'hidden') continue

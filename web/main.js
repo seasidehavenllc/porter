@@ -7,7 +7,7 @@ import { store, storage, blobs, playerKey, createPage, createFiles, openLink, cr
 import { createEngine } from '../runtime/engine.js'
 import { createInputState, stickUse } from '../runtime/input.js'
 import { createBoxes } from '../runtime/web/boxes.js'
-import { attachInput, turnedPicture, menuUp } from '../runtime/web/platform.js'
+import { attachInput, turnedPicture, menuUp, begun } from '../runtime/web/platform.js'
 import { raycast } from '../runtime/physics.js'
 import { having, spawn, time } from '../runtime/things.js'
 import { createRenderer } from '../runtime/web/render/renderer.js'
@@ -24,6 +24,11 @@ const canvas = { width: innerWidth, height: innerHeight, safeArea: [0, 0, innerW
 const input = createInputState()
 const boxes = createBoxes(document.getElementById('boxes'))
 const status = document.getElementById('status')
+// The cover stays until there is a whole picture to see: the shaders made, the game's own words up, its surfaces in
+const cover = document.getElementById('cover')
+let coverAt = 0
+const loaded = (part) => { const u = cover?.querySelector('u'); if (u) u.style.width = Math.round(part * 100) + '%' }
+const uncover = () => { if (!coverAt && cover) { coverAt = 1; cover.style.opacity = 0; cover.style.pointerEvents = 'none'; setTimeout(() => cover.remove(), 300) } }
 const engine = createEngine({
   input, pointer, pointers, canvas,
   beforeStep: () => boxes.beforeStep(),
@@ -43,7 +48,7 @@ const engine = createEngine({
 })
 const platform = attachInput(input, canvasEl, pointer, canvas, pointers)
 
-status.textContent = `Loading ${modules.length} files…`
+loaded(0.08)
 // a folder's own yml: [folder, its tools]
 const parts = ymls.filter(([f]) => f.includes('/')).map(([f, t]) => { try { return [f.slice(0, f.lastIndexOf('/')), YAML.parse(t)?.tools] } catch { return [f, null] } }).filter(([, t]) => Array.isArray(t))
 if (models.length) await (await import('../runtime/models.js')).loadModels(models, (e) => console.warn('porter: model ' + e))
@@ -57,7 +62,7 @@ const keep = () => engine.saver?.save()
 addEventListener('pagehide', keep); addEventListener('beforeunload', keep)
 document.addEventListener('visibilitychange', () => { if (document.hidden) keep() })
 engine.settled('server', true)
-status.textContent = ''
+loaded(0.3)
 
 // Multiplayer: ?room=<name> joins a room (on ?server=, the build's PORTER_ROOMS, or this page's
 // own host at /rooms when it is served from one). A build made with PORTER_ROOMS joins 'public'
@@ -79,6 +84,7 @@ if (roomName && server) {
 const shown = new Set()
 function renderProblem(m) {
   console.warn('porter render:', m)
+  uncover()
   if (shown.size >= 4 || shown.has(m)) return
   shown.add(m)
   let el = document.getElementById('render-problem')
@@ -92,7 +98,7 @@ function renderProblem(m) {
 let renderer = null
 const libs = (await Promise.all((library || []).map(([n, load]) => load().then((m) => [n, m], () => null)))).filter(Boolean)
 window.__porter.stage = 'the picture'
-try { renderer = await createRenderer(canvasEl, { mods: new Map([...[...(engine.libProps || [])].filter(([, m]) => m.shader), ...engine.mods]), libs, data, imported, emits, onError: renderProblem }); engine.settled('gpu') } catch (e) { renderProblem('could not start: ' + e.message) }
+try { renderer = await createRenderer(canvasEl, { mods: new Map([...[...(engine.libProps || [])].filter(([, m]) => m.shader), ...engine.mods]), libs, data, imported, emits, onError: renderProblem, onProgress: (p) => loaded(0.3 + p * 0.65) }); engine.settled('gpu') } catch (e) { renderProblem('could not start: ' + e.message) }
 
 // Fixed 60 steps a second; boxes and input every frame.
 const DT = 1 / 60
@@ -131,6 +137,7 @@ function pointAt() {
   if (pointer.at) named(pointer.at, PLACE)
   pointer.instanceIndex = 0
 }
+let upAt = 0, pictures = 0
 function frame(now) {
   requestAnimationFrame(frame)
   const frameDt = Math.min(Math.max((now - last) / 1000, 0), 0.1) // the real time this picture covers
@@ -147,6 +154,7 @@ function frame(now) {
   engine.frame(now / 1000, frameDt) // games move the camera (and some, their player) by the picture's own time
   try { renderer?.frame(engine.me) } catch (e) { renderProblem('stopped: ' + e.message); renderer = null }
   boxes.draw()
+  if (!coverAt) { const up = now - (upAt ||= now); if (++pictures > 2 && ((begun() && (up > 6000 || !renderer || renderer.stats.ready)) || (up > 2500 && !begun()))) uncover() }
   stickRing()
   platform.endFrame()
 }
@@ -175,7 +183,7 @@ function stickRing() {
   k.dx = st?.dx || 0; k.dy = st?.dy || 0; k.tx = st?.tx || 0; k.ty = st?.ty || 0; k.by = st ? 1 : 0
   // the default ring rests on the glass while the game is reading its stick (play, not its menus)
   const resting = k === RESTING && !st
-  if (!input.ring || (resting && (stickUse.read < 0 || stickUse.read < stickUse.step - 1 || menuUp()))) { ringEl.style.display = 'none'; return }
+  if (!input.ring || (!st && !begun()) || (k === RESTING && menuUp()) || (resting && (stickUse.read < 0 || stickUse.read < stickUse.step - 1))) { ringEl.style.display = 'none'; return }
   const s = Math.min(innerWidth, innerHeight), r = k.radius * s
   let cx = (k.x + k.dx) * s, cy = innerHeight - (k.y + k.dy) * s
   // a game that turns its picture a quarter on an upright phone has its bottom left at the glass's top left

@@ -2,6 +2,15 @@
 // Each becomes a page element over the game's canvas; `press` and `scroll` report back.
 import { world, having } from '../things.js'
 
+// a sign like \u25b6 is a letter, not a picture, unless the game asks for the picture (a phone draws the picture of its own accord)
+export const plainly = (v) => String(v).replace(/(?![0-9#*\u00a9\u00ae])\p{Emoji}(?!\p{Emoji_Modifier}|[\ufe0e\ufe0f\u200d\u20e3])/gu, (c) => (/\p{Emoji_Presentation}/u.test(c) ? c : c + '\ufe0e'))
+// the thing whose press a finger on this element is: the box itself, or the nearest around it that has one
+// (a finger lands on a button's words, which are a box of their own)
+export function pressAt(el) {
+  for (let e = el?.closest?.('[class^="pb"]'); e; e = e.parentElement?.closest('[class^="pb"]')) if (e.__thing?.press !== undefined) return e.__thing
+  return null
+}
+
 export function createBoxes(root) {
   const els = new Map() // thing -> { el, styleEl, css, text, cls }
   const sheet = document.createElement('style')
@@ -24,8 +33,8 @@ export function createBoxes(root) {
     addEventListener('touchstart', (e) => {
       mend(e)
       for (const c of e.changedTouches) {
-        const t = c.target?.closest?.('[class^="pb"]')?.__thing
-        if (t && t.press !== undefined) { holding.set(c.identifier, t); events.push([t, 'down']); hear(c.target) }
+        const t = pressAt(c.target)
+        if (t) { holding.set(c.identifier, t); events.push([t, 'down']); hear(c.target) }
       }
     }, { capture: true, passive: true })
     // a touch's events go to where it landed; a button the game remade meanwhile is out of the page,
@@ -99,7 +108,7 @@ export function createBoxes(root) {
     const cls = t.class ? `${rec.id} ${t.class}` : rec.id
     if (cls !== rec.cls) { rec.cls = cls; rec.el.className = cls }
     const kids = Array.isArray(t.children) ? t.children : []
-    const text = t.text == null ? '' : String(t.text)
+    const text = t.text == null ? '' : plainly(t.text)
     if (text !== rec.text || kids.length) {
       rec.text = text
       // Text first, then the children (things or plain box descriptions).
@@ -119,7 +128,7 @@ export function createBoxes(root) {
     const el = document.createElement('div')
     if (d.style) el.setAttribute('style', String(d.style).replace(/&[^{]*\{[^}]*\}/g, ''))
     if (d.class) el.className = d.class
-    if (d.text != null) el.textContent = String(d.text)
+    if (d.text != null) el.textContent = plainly(d.text)
     for (const c of d.children || []) el.appendChild(plainBox(c))
     return el
   }
