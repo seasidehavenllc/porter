@@ -20,6 +20,7 @@ import { modelOf, loadedModels } from '../../models.js'
 import { EMIT, emitPart, emitRows, fillEmit } from './emit.js'
 import { finishes } from '../../finishes.js'
 import { RIGS, rigOfThing, rig } from '../../rigs.js'
+import { makePasses } from './passes.js'
 import { mendLine, restOf } from './mend.js'
 import { withShadows, SUN_REACH, PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix, fixLogicMix, renameReserved, unreserved, OWN_FUNCTIONS } from './wgsl.js'
 
@@ -327,6 +328,9 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     if (!kind) continue
     const binding = nextBinding++
     resources.set(name, { binding, kind })
+    // (a pass may write it; what draws may only read)
+    const writes = kind === 'storage' && /^var\s*<\s*storage\s*,\s*(read_write|write)/.test(it.text.replace(/@\w+(\([^)]*\))?\s*/g, '').trim())
+    if (writes) { resources.get(name).write = true; it.text = it.text.replace(/<\s*storage\s*,\s*\w+\s*>/, '<storage, read>') }
     it.text = `@group(1) @binding(${binding}) ${it.text.replace(/@(group|binding)\(\d+\)\s*/g, '')}`
   }
   const arrays = new Map() // typed array -> GPU buffer
@@ -336,11 +340,11 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       if (!r || r.gpu) continue
       let data = typeof v === 'function' ? v(1) : v
       const size = Math.max(16, Math.ceil((typeof data === 'number' ? data : data.byteLength) / 16) * 16)
-      r.gpu = device.createBuffer({ size, usage: (r.kind === 'uniform' ? GPUBufferUsage.UNIFORM : GPUBufferUsage.STORAGE) | GPUBufferUsage.COPY_DST })
+      r.gpu = device.createBuffer({ size, usage: (r.kind === 'uniform' ? GPUBufferUsage.UNIFORM : GPUBufferUsage.STORAGE) | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
       if (ArrayBuffer.isView(data)) { device.queue.writeBuffer(r.gpu, 0, data.buffer, data.byteOffset, data.byteLength & ~3); arrays.set(data, r.gpu) }
     }
   }
-  for (const [n, r] of resources) if (!r.gpu && (r.kind === 'storage' || r.kind === 'uniform')) r.gpu = device.createBuffer({ size: 256, usage: (r.kind === 'uniform' ? GPUBufferUsage.UNIFORM : GPUBufferUsage.STORAGE) | GPUBufferUsage.COPY_DST })
+  for (const [n, r] of resources) if (!r.gpu && (r.kind === 'storage' || r.kind === 'uniform')) r.gpu = device.createBuffer({ size: 256, usage: (r.kind === 'uniform' ? GPUBufferUsage.UNIFORM : GPUBufferUsage.STORAGE) | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
   // the game's gpu.writeBuffer(array, offset, size)
   const gpuWrite = (a, off = 0, size) => {
     const b = arrays.get(a)
@@ -349,8 +353,20 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     if (bytes > 0) device.queue.writeBuffer(b, off * a.BYTES_PER_ELEMENT, a.buffer, a.byteOffset + off * a.BYTES_PER_ELEMENT, bytes)
   }
   if (globalThis.gpu) globalThis.gpu.writeBuffer = gpuWrite
+  // gpu.readBuffer(array, offset, size): what the passes wrote, put into the array some frames later
+  if (globalThis.gpu) globalThis.gpu.readBuffer = async (a, off = 0, size) => {
+    const b = arrays.get(a)
+    if (!b || !ArrayBuffer.isView(a)) return a
+    const from = off * a.BYTES_PER_ELEMENT & ~3, bytes = Math.min(size === undefined ? a.byteLength - from : size * a.BYTES_PER_ELEMENT, a.byteLength - from, b.size - from) & ~3
+    if (bytes <= 0) return a
+    const copy = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), e = device.createCommandEncoder()
+    e.copyBufferToBuffer(b, from, copy, 0, bytes); device.queue.submit([e.finish()])
+    try { await copy.mapAsync(GPUMapMode.READ); new Uint8Array(a.buffer, a.byteOffset + from, bytes).set(new Uint8Array(copy.getMappedRange())); copy.unmap() } finally { copy.destroy() }
+    return a
+  }
+  const painted = new Map(), targets = new Set(all.flatMap(([, m]) => (Array.isArray(m.passes) ? m.passes : []).map((p) => p.target).filter((t) => typeof t === 'string')))
   const written = new Map() // array -> the texture made of it
-  await Promise.all([...textureDefs].map(async ([n, spec]) => { const r = resources.get(n); if (!r) return; const m = await makeTexture(device, spec, (e) => report('textures', n + ': ' + e)); r.gpu = m.tex; r.view = m.view; r.sample = unfiltered(spec?.format) ? 'unfilterable-float' : /uint/.test(spec?.format || '') ? 'uint' : /sint/.test(spec?.format || '') ? 'sint' : 'float'; if (m.source && ArrayBuffer.isView(m.source)) written.set(m.source, m) }))
+  await Promise.all([...textureDefs].map(async ([n, spec]) => { const r = resources.get(n); if (!r) return; const m = await makeTexture(device, targets.has(n) ? { ...spec, target: true } : spec, (e) => report('textures', n + ': ' + e)); r.gpu = m.tex; r.view = m.view; if (targets.has(n) && m.tex?.usage & GPUTextureUsage.RENDER_ATTACHMENT) painted.set(n, { size: [m.tex.width, m.tex.height], format: m.tex.format, view: m.tex.createView({ dimension: '2d', baseMipLevel: 0, mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 1 }) }); r.sample = unfiltered(spec?.format) ? 'unfilterable-float' : /uint/.test(spec?.format || '') ? 'uint' : /sint/.test(spec?.format || '') ? 'sint' : 'float'; if (m.source && ArrayBuffer.isView(m.source)) written.set(m.source, m) }))
   // the game's gpu.writeTexture(array, [x, y, z], [w, h, d]): its texels again, or a part of them
   if (globalThis.gpu) globalThis.gpu.writeTexture = (a, at = [0, 0, 0], size) => {
     const m = written.get(a)
@@ -362,19 +378,20 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
 
   // ---- bind groups ---------------------------------------------------------------------------------
   const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
+  const ALL = VF | GPUShaderStage.COMPUTE
   const layout0 = device.createBindGroupLayout({ entries: [
-    { binding: 0, visibility: VF, buffer: { type: 'uniform' } },
-    { binding: 1, visibility: VF, buffer: { type: 'read-only-storage' } },
-    { binding: 2, visibility: VF, buffer: { type: 'uniform' } }, // lamps: a uniform, so it takes none of the 8 storage buffers a phone allows a shader
-    { binding: 3, visibility: VF, sampler: {} },
-    { binding: 4, visibility: VF, sampler: {} },
-    { binding: 5, visibility: VF, buffer: { type: 'read-only-storage' } },
-    { binding: 6, visibility: VF, texture: { viewDimension: '2d-array' } },
-    { binding: 7, visibility: VF, texture: { viewDimension: '2d-array' } },
-    { binding: 8, visibility: VF, texture: { viewDimension: '2d-array' } },
-    { binding: 9, visibility: VF, sampler: {} },
-    { binding: 10, visibility: VF, sampler: {} },
-    ...(shadows ? [{ binding: 11, visibility: VF, texture: { sampleType: 'depth' } }, { binding: 12, visibility: VF, sampler: { type: 'comparison' } }] : []),
+    { binding: 0, visibility: ALL, buffer: { type: 'uniform' } },
+    { binding: 1, visibility: ALL, buffer: { type: 'read-only-storage' } },
+    { binding: 2, visibility: ALL, buffer: { type: 'uniform' } }, // lamps: a uniform, so it takes none of the 8 storage buffers a phone allows a shader
+    { binding: 3, visibility: ALL, sampler: {} },
+    { binding: 4, visibility: ALL, sampler: {} },
+    { binding: 5, visibility: ALL, buffer: { type: 'read-only-storage' } },
+    { binding: 6, visibility: ALL, texture: { viewDimension: '2d-array' } },
+    { binding: 7, visibility: ALL, texture: { viewDimension: '2d-array' } },
+    { binding: 8, visibility: ALL, texture: { viewDimension: '2d-array' } },
+    { binding: 9, visibility: ALL, sampler: {} },
+    { binding: 10, visibility: ALL, sampler: {} },
+    ...(shadows ? [{ binding: 11, visibility: ALL, texture: { sampleType: 'depth' } }, { binding: 12, visibility: ALL, sampler: { type: 'comparison' } }] : []),
   ] })
   let surf = emptySurfaces(device, surfaceNames.length)
   const camBuf = device.createBuffer({ size: CAMERA_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -464,7 +481,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       const T = { f32: 'f32', i32: 'i32', u32: 'u32', bool: 'bool' }, takes = stubTakes.get(n) || ['Thing']
       const wrong = /type mismatch for argument (\d+) in call to '\w+', expected '[^']+', got '([^']+)'/.exec(said), more = /too many arguments in call to '\w+', expected \d+, got (\d+)/.exec(said)
       if (wrong) { const i = +wrong[1] - 1, t = T[wrong[2]] || (/^(vec[234]<[fiu]32>|mat\dx\d<f32>|[A-Z]\w*)$/.test(wrong[2]) ? wrong[2] : /^abstract-int/.test(wrong[2]) ? 'i32' : 'f32'); if (takes[i] === t) return false; takes[i] = t }
-      else if (more) while (takes.length < +more[1]) takes.push('u32')
+      else if (more) while (takes.length < +more[1]) takes.push('f32')
       else return false
       stubTakes.set(n, takes)
       for (const it of topLevel(`fn ${n}(${takes.map((t, i) => `a${i}: ${t}`).join(', ')}) -> f32 { return 0.; }`)) pool.set(it.name, it)
@@ -494,6 +511,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     return null
   }
   async function makePipeline(name, mod, shaderText, fallback, tries) {
+    if (globalThis.__porter) globalThis.__porter.making = (globalThis.__porter.making || 0) + 1
     const isStd = !mod.attributes || mod.attributes === LIB_ATTRS || JSON.stringify(mod.attributes) === JSON.stringify(LIB_ATTRS)
     const vertexCount = typeof mod.vertexCount === 'number' && typeof mod.mesh !== 'function' ? mod.vertexCount : 0
     const layout = vertexCount ? [] : isStd ? STD_LAYOUT : Object.entries(mod.attributes).map(([n, f]) => ({ name: unreserved(n), format: f }))
@@ -519,6 +537,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
           else if (!pool.has(miss) && !fromLibrary(miss)) { stubbed.add(miss); addPool(value ? `const ${miss} = ${/^is[A-Z]/.test(miss) ? 'false' : '0.'};` : `fn ${miss}(k: Thing) -> f32 { return 0.; }`) }
           fixedAny = true; continue
         }
+        if (noteAsked(e, code) && stubFits(said)) { fixedAny = true; continue }
         // (each error tells its place in the line as it was, so one mend a line)
         if (!mended.has(e.lineNum)) { const t = mend(e, said, code, text); if (t !== null) { mended.add(e.lineNum); text = t; fixedAny = true; continue } }
         // a call that does not fit the porter's own function of that name, where the game's ejected library
@@ -527,7 +546,6 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
         if (unfit && libPool.has(unfit[1]) && pool.get(unfit[1])?.text !== libPool.get(unfit[1]).text && !swapped.has(unfit[1])) {
           swapped.add(unfit[1]); pool.delete(unfit[1]); fromLibrary(unfit[1]); fixedAny = true; continue
         }
-        if (noteAsked(e, code) && stubFits(said)) { fixedAny = true; continue }
         // a name no file defines, called with more than the thing: its zero takes numbers after it
         const more = /too many arguments in call to '(\w+)', expected 1, got (\d+)/.exec(said)
         if (more && stubbed.has(more[1])) {
@@ -641,6 +659,9 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     }
     if (layers.length) { scatterPart = p; scattered = createScatter({ device, layers, hides: (space, x, y, z) => { const h = raycast([space, x, y + 2.5, z], [0, -1, 0], 2.6); return !!h?.thing } }) }
   }).catch((e) => report('geometry/scatter', e.message)) : null
+
+  let passes = null
+  if (all.some(([, m]) => Array.isArray(m.passes))) makePasses({ device, all, pool, resources, layout0, textures: painted, report }).then((p) => { passes = p; stats.passes = p.count; for (const [f, l] of p.left) console.warn('porter: a pass not made: ' + f + ' ' + l) }).catch((e) => report('passes', e.message))
 
   // sky and post: fullscreen passes made from the game's fn sky, fn post and fn tonemap
   const hasFn = (n) => pool.get(n)?.kind === 'fn'
@@ -1268,6 +1289,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     if (bytes) device.queue.writeBuffer(instBuf, 0, inst.a, 0, inst.n)
 
     const encd = device.createCommandEncoder()
+    passes?.run(encd, bind0)
     if (shadows && shading) {
       const sp = encd.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: shadeTex.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 } })
       sp.setBindGroup(0, bindSun)

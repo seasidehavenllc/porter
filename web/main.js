@@ -47,6 +47,7 @@ status.textContent = `Loading ${modules.length} files…`
 // a folder's own yml: [folder, its tools]
 const parts = ymls.filter(([f]) => f.includes('/')).map(([f, t]) => { try { return [f.slice(0, f.lastIndexOf('/')), YAML.parse(t)?.tools] } catch { return [f, null] } }).filter(([, t]) => Array.isArray(t))
 if (models.length) await (await import('../runtime/models.js')).loadModels(models, (e) => console.warn('porter: model ' + e))
+;(window.__porter ||= {}).stage = 'the game\'s files'
 await engine.load(modules, worldYml, { library: libTools, parts })
 for (const [file, text] of ymls) engine.blocksFrom(file, text)
 // what this player kept from the last time: read before the first step, written every few seconds and as they leave
@@ -90,6 +91,7 @@ function renderProblem(m) {
 }
 let renderer = null
 const libs = (await Promise.all((library || []).map(([n, load]) => load().then((m) => [n, m], () => null)))).filter(Boolean)
+window.__porter.stage = 'the picture'
 try { renderer = await createRenderer(canvasEl, { mods: new Map([...[...(engine.libProps || [])].filter(([, m]) => m.shader), ...engine.mods]), libs, data, imported, emits, onError: renderProblem }); engine.settled('gpu') } catch (e) { renderProblem('could not start: ' + e.message) }
 
 // Fixed 60 steps a second; boxes and input every frame.

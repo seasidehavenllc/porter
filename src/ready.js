@@ -21,10 +21,11 @@ const DIFFERS = [
   ['Achievements', /\bjob\s*=[^;]{0,400}\bmilestone\s*:/, 'kept on the device, not in the store\'s own list'],
   ['A database', /\bjob\s*=[^;]{0,400}\bsql\s*:/, 'one for each device, not one for all players'],
   ['Clips of a moment', /\bpage\.moment\s*\(/, 'no clip is made'],
-  ["Drawing passes of the game's own", /export\s+const\s+passes\b/, 'not drawn yet: an effect made this way is missing'],
+  ["Drawing passes of the game's own", /export\s+const\s+passes\b/, 'those that fill a buffer or a texture run; one with a camera of its own (a mirror, a map from above) is missing'],
   ["Effects written for lib/fx", /fx\/effects/, "not drawn yet; fire, smoke, mist, dust and glow are"],
   ['A light that bounces (lib/light/indirect)', /lib\/light\/indirect/, 'plain light from the sky instead'],
   ['Doorways of the library', /lib\/portal\b/, 'they take you through, but show no view of the other side'],
+  ['Paper, pixel or anime people', /lib\/avatar\/(paper|pixel|anime)\b/, "drawn as Porter's block people"],
   ['Water of the library', /lib\/water\b/, 'plain water: it does not flow or splash'],
 ]
 

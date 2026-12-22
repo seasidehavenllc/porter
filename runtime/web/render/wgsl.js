@@ -145,7 +145,7 @@ fn worldNormal(n: vec3f, k: Thing) -> vec3f { return normalize(rotate(n / max(ab
 // what shapes and paints everyone, until a game says its own
 fn avatarAt(at: vec3f, k: Thing, rest: vec3f, worn: f32) -> vec3f { return at; }
 fn avatarOver(color: vec3f, k: Thing, rest: vec3f, facing: f32, pixel: vec2f) -> vec3f { return color; }
-fn avatarTall(k: Thing) -> f32 { return size_y(k); }
+const avatarTall = 1.8;
 // lib/noise in a shader, as its JavaScript: -1 to 1
 fn latticeN_(p: vec3i) -> f32 { var n = p.x * 374761393 + p.y * 668265263 + p.z * 1440662683; n = (n ^ i32(u32(n) >> 13u)) * 1274126177; return f32(u32(n) ^ (u32(n) >> 16u)) / 4294967295.; }
 fn noise2(x: f32, y: f32) -> f32 { let t = fract(vec2f(x, y)); let f = round(vec2f(x, y) - t); let s = t * t * (3. - 2. * t); let i = vec3i(vec2i(f), 0);
@@ -259,6 +259,16 @@ fn surfaceAt_(name: u32, at: vec3f, n0: vec3f, meters: f32) -> Surface {
 fn sunDirection() -> vec3f { return normalize(camera.sun.xyz); }
 fn sunlight(at: vec3f, normal: vec3f) -> vec3f { return camera.sunColor.rgb * max(dot(normal, sunDirection()), 0.) * sunReach(at + normal * .03); }
 fn sunReach(at: vec3f) -> f32 { return 1.; }
+// what a surface sends back of the lamps along a way, the narrower the smoother it is
+fn lampsAt(at: vec3f, normal: vec3f, way: vec3f, rough: f32) -> vec3f {
+  var sum = vec3f(0.); let tight = 2. / max(rough * rough, .0005);
+  for (var i = 0u; i < min(camera.lamps, 64u); i++) {
+    let p = lamps_[i * 2u]; let c = lamps_[i * 2u + 1u]; let d = p.xyz - at; let r = length(d); let l = d / max(r, 1e-3);
+    let fall = clamp(1. - pow(r / max(p.w, .01), 4.), 0., 1.);
+    sum += c.rgb * step(0., dot(normal, l)) * pow(max(dot(way, l), 0.), tight) * min(tight * .02 + .1, 4.) * fall * fall / (r * r + 1.);
+  }
+  return sum;
+}
 fn lamplight(at: vec3f, normal: vec3f) -> vec3f {
   var sum = vec3f(0.);
   for (var i = 0u; i < min(camera.lamps, 64u); i++) {

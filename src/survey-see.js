@@ -31,6 +31,6 @@ let s = null
 for (let i = 0; i < 60 && !(s?.draws !== undefined); i++) { await p.waitForTimeout(1500); s = await Promise.race([p.evaluate('(()=>{const r=globalThis.__porter?.renderer;return r?{...r.stats,problems:r.problems}:null})()').catch(() => null), new Promise((ok) => setTimeout(() => ok(s), 8000))]) }
 for (const [f, m] of s?.problems || []) said.add((/^(sky|post|textures|surfaces|land|lib|avatar|geometry)/.test(f) ? f.split('/')[0] : 'a part') + ': ' + mask(m))
 for (const n of s?.stubbed || []) if (!own(n)) said.add('nothing gives ' + tag(n))
-console.log('SEEN ' + (s ? `${s.draws ?? 'no'} draws, ${s.parts ?? 0} parts, ${s.fallbacks ?? 0} fallen back` : 'no picture' + ((await p.evaluate('globalThis.__porter ? (__porter.renderer ? ", still making it" : ", still loading") : ", not begun"').catch(() => ', busy')))))
+console.log('SEEN ' + (s ? `${s.draws ?? 'no'} draws, ${s.parts ?? 0} parts, ${s.fallbacks ?? 0} fallen back` : 'no picture' + ((await p.evaluate(() => { const P = globalThis.__porter; return !P ? ', not begun' : P.renderer ? ', still making it' : `, still at ${P.stage}, ${P.making || 0} shaders` }).catch(() => ', busy')))))
 for (const l of [...said].slice(0, 40)) console.log('SAID ' + l.replace(/\s+/g, ' ').slice(0, 600))
 process.exit(0)

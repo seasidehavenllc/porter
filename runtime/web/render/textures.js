@@ -27,7 +27,7 @@ export function callTextures(text, defs) {
 }
 
 export async function makeTexture(device, spec, onError) {
-  const U = GPUTextureUsage, usage = U.TEXTURE_BINDING | U.COPY_DST | U.COPY_SRC, many = layered(spec)
+  const U = GPUTextureUsage, usage = U.TEXTURE_BINDING | U.COPY_DST | U.COPY_SRC | (spec?.target ? U.RENDER_ATTACHMENT : 0), many = layered(spec)
   const view = { dimension: many ? '2d-array' : '2d' }
   const src = spec?.source
   try {
