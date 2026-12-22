@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import YAML from 'yaml'
 import { BRINGS } from '../runtime/brings.js'
+import { strays } from '../runtime/strays.js'
 import { isThread } from '../runtime/threads.js'
 import * as vite from 'vite'
 import { makeCompiler, loadLocals } from './jswgsl.js'
@@ -57,7 +58,7 @@ function gameFiles(root) {
       const p = path.join(dir, e.name)
       if (e.isDirectory()) visit(p)
       // a library file the game ejected stands in the library's place: it runs when something imports it, not as a part of the game
-      else if (p.endsWith('.js')) { if (!ejected(p)) (isThread(fs.readFileSync(p, 'utf8')) ? threads : js).push(p) }
+      else if (p.endsWith('.js')) { if (!marked(p)) (isThread(fs.readFileSync(p, 'utf8')) ? threads : js).push(p) }
       else if (/\.ya?ml$/.test(e.name) && !/^world(\.config)?\.ya?ml$/.test(e.name)) yml.push(p) // (a folder's too: its placements, its tools)
     }
   }
@@ -67,7 +68,9 @@ function gameFiles(root) {
 
 const inside = (dir, f) => { const r = path.relative(dir, f); return !!r && !r.startsWith('..') && !path.isAbsolute(r) }
 // a game's copy of a library file: spawn eject writes "ejected from library/<name>.js" at its top
-const ejected = (f) => fs.existsSync(f) && /ejected from library\//.test(fs.readFileSync(f, 'utf8').slice(0, 600))
+const marked = (f) => fs.existsSync(f) && /ejected from library\//.test(fs.readFileSync(f, 'utf8').slice(0, 600))
+const stray = (f) => strays(GAME).has(f) // (one that can't run without the rest of the library: the porter's stands in)
+const ejected = (f) => marked(f) && !stray(f)
 // lib/<name>: the game's ejected copy, else the porter's own. spawn eject puts library/<name>.js at <name>.js,
 // a top-level library/<name>.mjs at lib/<name>.mjs, and a folder's own file at <name>/<last part of name>.js
 function libFile(name) {
@@ -86,7 +89,7 @@ function resolveGame(id, importer) {
   if (id.startsWith('lib/')) return libFile(id.slice(4))
   if (!id.startsWith('.')) return null
   const at = path.resolve(path.dirname(importer), id)
-  for (const c of [at, at + '.js', at + '.mjs']) if (fs.existsSync(c) && fs.statSync(c).isFile()) {
+  for (const c of [at, at + '.js', at + '.mjs']) if (fs.existsSync(c) && fs.statSync(c).isFile() && !stray(c)) {
     if (inside(LIB, importer) && inside(LIB, c)) { const n = path.relative(LIB, c).replace(/\\/g, '/').replace(/\.m?js$/, ''); for (const g of [n + '.js', n + '.mjs']) if (ejected(path.join(GAME, g))) return path.join(GAME, g) }
     return c
   }
@@ -206,7 +209,7 @@ function game() {
         const at = path.resolve(path.dirname(importer), id)
         const name = (dir) => path.relative(dir, at).replace(/\\/g, '/').replace(/\.m?js$/, '')
         if (inside(LIB, importer) && inside(LIB, at)) { const n = name(LIB); for (const g of [n + '.js', n + '.mjs']) if (ejected(path.join(GAME, g))) return path.join(GAME, g) }
-        if (inside(GAME, importer) && inside(GAME, at) && !fs.existsSync(at) && !fs.existsSync(at + '.js') && !fs.existsSync(at + '.mjs')) return libFile(name(GAME)) || '\0missing:lib/' + name(GAME)
+        if (inside(GAME, importer) && inside(GAME, at) && ![at, at + '.js', at + '.mjs'].some((c) => fs.existsSync(c) && !stray(c))) return libFile(name(GAME)) || '\0missing:lib/' + name(GAME)
       }
     },
     transform(code, id) { const f = id.split('?')[0]; if (/\.m?js$/.test(f) && inside(GAME, f) && !f.includes('/node_modules/')) { const t = puts(code); if (t !== null) return { code: t, map: null } } },

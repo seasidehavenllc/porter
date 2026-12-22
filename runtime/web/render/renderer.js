@@ -470,6 +470,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     const own = tryOn(text)
     if (own !== null) return own
     for (const it of pool.values()) { const t = tryOn(it.text); if (t !== null) { it.text = t; return text } }
+    for (const it of pool.values()) if (it.text.includes(to.trim())) return text // (another pass, compiled at the same time, mended it)
     return null
   }
   async function makePipeline(name, mod, shaderText, fallback, tries) {

@@ -144,9 +144,9 @@ fn toWorld(p: vec3f, k: Thing) -> vec3f { if (k.slot == 0xffffffffu) { return p;
 fn worldNormal(n: vec3f, k: Thing) -> vec3f { return normalize(rotate(n / max(abs(vec3f(size_x(k), size_y(k), size_z(k))), vec3f(1e-6)), k)); }
 // lib/noise in a shader, as its JavaScript: -1 to 1
 fn latticeN_(p: vec3i) -> f32 { var n = p.x * 374761393 + p.y * 668265263 + p.z * 1440662683; n = (n ^ i32(u32(n) >> 13u)) * 1274126177; return f32(u32(n) ^ (u32(n) >> 16u)) / 4294967295.; }
-fn noise2(x: f32, y: f32) -> f32 { let f = floor(vec2f(x, y)); let t = vec2f(x, y) - f; let s = t * t * (3. - 2. * t); let i = vec3i(vec2i(f), 0);
+fn noise2(x: f32, y: f32) -> f32 { let t = fract(vec2f(x, y)); let f = round(vec2f(x, y) - t); let s = t * t * (3. - 2. * t); let i = vec3i(vec2i(f), 0);
   return mix(mix(latticeN_(i), latticeN_(i + vec3i(1, 0, 0)), s.x), mix(latticeN_(i + vec3i(0, 1, 0)), latticeN_(i + vec3i(1, 1, 0)), s.x), s.y) * 2. - 1.; }
-fn noise3(x: f32, y: f32, z: f32) -> f32 { let f = floor(vec3f(x, y, z)); let t = vec3f(x, y, z) - f; let s = t * t * (3. - 2. * t); let i = vec3i(f);
+fn noise3(x: f32, y: f32, z: f32) -> f32 { let t = fract(vec3f(x, y, z)); let f = round(vec3f(x, y, z) - t); let s = t * t * (3. - 2. * t); let i = vec3i(f);
   let a = mix(mix(latticeN_(i), latticeN_(i + vec3i(1, 0, 0)), s.x), mix(latticeN_(i + vec3i(0, 1, 0)), latticeN_(i + vec3i(1, 1, 0)), s.x), s.y);
   let b = mix(mix(latticeN_(i + vec3i(0, 0, 1)), latticeN_(i + vec3i(1, 0, 1)), s.x), mix(latticeN_(i + vec3i(0, 1, 1)), latticeN_(i + vec3i(1, 1, 1)), s.x), s.y); return mix(a, b, s.z) * 2. - 1.; }
 fn hash(a: u32, b: u32) -> vec4f {

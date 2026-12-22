@@ -80,6 +80,15 @@ async function models(dir, g) {
     } catch (e) { note('models', 'not read: ' + String(e.message).slice(0, 80), g) }
   }
 }
+// how a game's own drawing passes are asked for, every name of its own masked
+const KEYS = new Set('export const passes label shader target camera count times pipeline stencilReference blendConstant fn vec4f vec3f vec2f Pixel VertexOutput Row u32 i32 f32 bool out at rotation fov size resolution clip having view uv px layer return let var surface display fragment sky fog null true false textureLoad textureSample'.split(' '))
+function passes(dir, g) {
+  const visit = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.name.startsWith('.')) continue; const f = path.join(d, e.name); if (e.isDirectory()) visit(f); else if (e.name.endsWith('.js')) {
+    const t = fs.readFileSync(f, 'utf8'); if (/ejected from library\//.test(t.slice(0, 600))) continue
+    const i = t.search(/export\s+const\s+passes\b/); if (i >= 0) note('passes', t.slice(i, i + 900).replace(/\/\/.*$/gm, '').replace(/\s+/g, ' ').replace(/[A-Za-z_]\w*/g, (n) => (KEYS.has(n) ? n : '_')).slice(0, 500), g)
+  } } }
+  visit(dir)
+}
 const run = (root) => new Promise((ok) => {
   const env = { ...process.env }; for (const k in env) if (/TOKEN|KEY|SECRET/i.test(k)) delete env[k]
   const p = spawn(process.execPath, ['--import', './runtime/register.js', 'src/survey-run.js', root, '4'], { cwd: path.join(HERE, '..'), env })
@@ -93,7 +102,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [part, of] = (process.env.SHARD || '1/1').split('/').map(Number)
   const jobs = games.map((w, i) => ({ w, g: 'g' + (i + 1), dir: path.join(tmp, 'g' + (i + 1)) })).filter((_, i) => i % of === part - 1), lines = []
   await Promise.all([0, 1, 2, 3].map(async () => { for (let j; (j = jobs.shift());) {
-    try { cloneGame(me, j.w.address, j.dir) } catch { lines.push([j.g, 'could not be fetched']); continue }
+    try { cloneGame(me, j.w.address, j.dir); passes(j.dir, j.g) } catch { lines.push([j.g, 'could not be fetched']); continue }
     const own = look(j.dir, j.g), r = await run(j.dir)
     const errs = r.out.split('\n').filter((l) => l.startsWith('ERR ')).map((l) => l.slice(4))
     lines.push([j.g, `${own.js} js, ${own.ejected} ejected, ${own.yml} yml; ${r.code === 0 ? 'ran to the end' : 'stopped (' + r.code + ')'}; errors ${errs.length}`])
