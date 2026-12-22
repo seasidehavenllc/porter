@@ -921,8 +921,9 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       const r = new Set()
       const built = buildMesh(mod.mesh, takesThing ? recordProxy(t, r) : undefined, lod)
       if (takesThing) { reads = [...new Set([...(reads || []), ...r])]; readsOf.set(name, reads); key = keyOf(name, t, reads) } // every read any thing of this mesh made: one thing's fewer reads must not unkey the others' meshes, or each frame rebuilds them
-      if (built) { const arr = pack(built, part); m = upload(arr); if (name === 'avatar' && !part.isStd) m.packed = arr; m.count = part.isStd ? arr.length / STRIDE : arr.byteLength / part.pk.stride; m.who = built.who; m.used = frameNo } else m = null
-      if (m && name !== 'avatar' && !built.who && m.count > 6000 && mod.instances === undefined) thinFrom(m, arr, part.isStd ? STRIDE * 4 : part.pk.stride, built.std)
+      let made = null
+      if (built) { const arr = (made = pack(built, part)); m = upload(arr); if (name === 'avatar' && !part.isStd) m.packed = arr; m.count = part.isStd ? arr.length / STRIDE : arr.byteLength / part.pk.stride; m.who = built.who; m.used = frameNo } else m = null
+      if (m && name !== 'avatar' && !built.who && m.count > 6000 && mod.instances === undefined) thinFrom(m, made, part.isStd ? STRIDE * 4 : part.pk.stride, built.std)
       // a person: their coarser makings at once, from this one (a game's art makes one person at one fineness)
       if (m && name === 'avatar' && !part.isStd && !lod) {
         const arr = m.packed; m.packed = null
