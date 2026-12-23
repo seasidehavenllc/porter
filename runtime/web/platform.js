@@ -196,9 +196,10 @@ function* topBoxes() {
 // A game that turns its picture a quarter on an upright phone (a frame of its own rotated 90deg) has its
 // left along the top of the glass and its bottom along the left
 let turned = false, turnedAt = -1e9
+let turnedFor = 0
 export function turnedPicture() {
   const now = performance.now()
-  if (now - turnedAt > 300) { turnedAt = now; turned = turnedNow() } // (looked for now and then: it reads the page's styles)
+  if (now - turnedAt > (now < 20000 ? 300 : 1500) || turnedFor !== innerWidth) { turnedAt = now; turnedFor = innerWidth; turned = turnedNow() } // (looked for now and then: it reads the page's styles)
   return turned
 }
 function turnedNow() {

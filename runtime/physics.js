@@ -3,7 +3,7 @@
 //   physics/body: { shape: box | capsule | sphere | mesh, fixed, kinematic, upright, layer, mask }
 //   a body's size is its thing's size; its pose is the thing's at and rotation (euler YXZ).
 import RAPIER_MOD from '@dimforge/rapier3d-compat'
-import { having, thoseWith, world as W } from './things.js'
+import { having, noted, thoseWith, world as W } from './things.js'
 import { useLand, N as CELLS } from './land.js'
 
 const RAPIER = RAPIER_MOD.default || RAPIER_MOD
@@ -80,7 +80,7 @@ export async function initPhysics() { if (!ready) { await RAPIER.init(); ready =
 // which properties draw (setSolids) and gives a thing's shape: triangles in its unit box, or null
 // for its box.
 let solidKinds = [], solidShape = null, frame = 0, solidFrame = -1
-export function setSolids(kinds, shape) { solidKinds = kinds || []; solidShape = shape || null; solidFrame = -1 }
+export function setSolids(kinds, shape, spread = false) { solidKinds = kinds || []; solidShape = shape || null; solidFrame = -1; solidSpread = spread }
 const solids = new Map() // thing -> { space, collider, key, versions }
 const notSolid = new WeakMap() // thing -> the versions it was last found not solid at
 
@@ -92,6 +92,8 @@ function place(space) {
   let p = places.get(space)
   if (!p) {
     const world = new RAPIER.World({ x: 0, y: -GRAVITY, z: 0 })
+    // (each step it looks through every body and collider for some it was not told of; all here are made and removed through it)
+    world.mapNewSoftBodies = () => {}
     // The land: the game's land/ground.js heights (cubes stand to the floor of a column), else
     // flat ground at nought.
     const controller = world.createCharacterController(0.01)
@@ -226,46 +228,67 @@ function dropSolid(t, rec) {
   solids.delete(t)
 }
 // once a frame: drawn things that stand still are fixed solids of their shape
+// (only those that have moved since, a ninetieth of the rest for a wall broken in place, and all when some came or went)
+let solidLists = [], solidWay = new Map() // bare thing -> [its kind's keyOf, name, the thing]
 function syncSolids() {
   if (solidFrame === frame || !solidKinds.length) return
+  const first = solidFrame < 0
   solidFrame = frame
-  const seen = new Set()
-  for (const [name, keyOf] of solidKinds) { const { list, raws } = thoseWith([name, 'at']); for (let i = 0; i < raws.length; i++) {
-    const raw = raws[i], t = list[i]
-    if (!raw.__alive) continue
-    if (seen.has(raw)) continue
-    seen.add(raw)
-    let rec = solids.get(raw)
-    const v = raw.__v
-    // unchanged since last frame, and not its turn for a shape check: nothing to read
-    if (rec && rec.va === (v.at || 0) && rec.vs === (v.size || 0) && rec.vr === (v.rotation || 0) && rec.vp === (v.passable || 0) && (frame + rec.n) % 90 !== 0) { rec.seen = frame; continue }
-    const not = notSolid.get(raw)
-    if (!rec && not !== undefined && not === (v.at || 0) + '/' + (v.passable || 0) && (frame + raw.__id) % 90 !== 0) continue
-    const a = t.at
-    if (!a || typeof a[0] === 'object' || t.passable === true || t['physics/body'] !== undefined || t['motion/move'] !== undefined || t.ends !== undefined) {
-      notSolid.set(raw, (v.at || 0) + '/' + (v.passable || 0))
-      continue
+  let changed = first || solidLists.length !== solidKinds.length
+  solidKinds.forEach(([name], i) => { const { list } = thoseWith([name, 'at']); if (solidLists[i] !== list) { solidLists[i] = list; changed = true } })
+  if (changed) {
+    solidWay = new Map()
+    for (const [name, keyOf] of solidKinds) { const { list, raws } = thoseWith([name, 'at']); for (let i = 0; i < raws.length; i++) if (raws[i].__alive && !solidWay.has(raws[i])) solidWay.set(raws[i], [keyOf, name, list[i]]) }
+    solidTurns = [...solidWay.keys()]
+    for (const [raw, rec] of solids) if (!raw.__alive || !solidWay.has(raw)) dropSolid(raw, rec)
+    const todo = first ? solidTurns : solidTurns.filter((raw) => !solids.has(raw) && !notSolid.has(raw) && !waiting.has(raw))
+    if (first) waiting.clear()
+    if (!solidSpread || todo.length < 40) for (const raw of todo) syncSolid(raw, true)
+    else {
+      // many at once (a game's start): those near whoever walks are solid now, the rest over the next steps, nearest first
+      const by = [...having('motion/move', 'at')].map((t) => t.at), far = (raw) => { const a = raw.at, r = raw.size ? Math.hypot(raw.size[0], raw.size[2]) / 2 : 1; let d = Infinity; for (const b of by) if (b[0] === a[0]) d = Math.min(d, Math.hypot(a[1] - b[1], a[3] - b[3]) - r); return d }
+      const rest = []
+      for (const raw of todo) { const d = typeof raw.at?.[0] === 'object' ? 0 : far(raw); if (d < 16) syncSolid(raw, true); else rest.push([d, raw]) }
+      for (const w of waiting) rest.push([0, w])
+      waiting = new Set(rest.sort((a, b) => a[0] - b[0]).map((x) => x[1]))
     }
-    const s = t.size || { x: 1, y: 1, z: 1 }, r = t.rotation || { x: 0, y: 0, z: 0 }
-    const moved = !rec || rec.va !== (v.at || 0) || rec.vs !== (v.size || 0) || rec.vr !== (v.rotation || 0)
-    // the shape's key is read when the thing changed, and now and then besides (a wall broken in place)
-    let key = rec ? rec.key : undefined
-    if (!rec || moved || ((frame + rec.n) % 90 === 0)) key = keyOf ? keyOf(t) : name
-    if (rec && (rec.key !== key || rec.space !== a.space || rec.sx !== s.x || rec.sy !== s.y || rec.sz !== s.z)) { dropSolid(raw, rec); rec = null }
-    if (!rec) {
-      const p = place(a.space)
-      let desc = solidDesc(t, s, key)
-      if (!desc) { notSolid.set(raw, (v.at || 0) + '/' + (v.passable || 0)); continue }
-      desc = desc.setTranslation(a.x, a.y, a.z).setRotation(quatYXZ(r.x, r.y, r.z))
-      const collider = p.world.createCollider(desc)
-      p.handles.set(collider.handle, t)
-      rec = { space: a.space, collider, key, sx: s.x, sy: s.y, sz: s.z, n: solids.size, box: key === null || !solidShape || !(solidShape(t, key)?.length >= 9) }
-      solids.set(raw, rec)
-    } else if (moved) { rec.collider.setTranslation({ x: a.x, y: a.y, z: a.z }); rec.collider.setRotation(quatYXZ(r.x, r.y, r.z)) }
-    rec.va = v.at || 0; rec.vs = v.size || 0; rec.vr = v.rotation || 0; rec.vp = v.passable || 0
-    rec.seen = frame
-  } }
-  for (const [raw, rec] of solids) if (rec.seen !== frame || !raw.__alive) dropSolid(raw, rec)
+  }
+  if (waiting.size) { const until = performance.now() + 4; for (const raw of waiting) { waiting.delete(raw); if (solidWay.has(raw)) syncSolid(raw, true); if (performance.now() > until) break } }
+  for (const raw of W.moved) if (solidWay.has(raw) && !waiting.has(raw)) syncSolid(raw, false)
+  W.moved.clear()
+  for (let i = frame % 90; i < solidTurns.length; i += 90) if (!waiting.has(solidTurns[i])) syncSolid(solidTurns[i], true)
+}
+let solidTurns = [], solidSpread = false, waiting = new Set()
+function syncSolid(raw, look) {
+  if (!raw.__alive) return
+  const [keyOf, name, t] = solidWay.get(raw), v = raw.__v
+  let rec = solids.get(raw)
+  if (rec && !look && rec.va === (v.at || 0) && rec.vs === (v.size || 0) && rec.vr === (v.rotation || 0) && rec.vp === (v.passable || 0)) { if (t['physics/body'] === undefined && t['motion/move'] === undefined && t.ends === undefined) return }
+  const not = notSolid.get(raw)
+  if (!rec && !look && not !== undefined && not === (v.at || 0) + '/' + (v.passable || 0)) return
+  const a = t.at
+  if (!a || typeof a[0] === 'object' || t.passable === true || t['physics/body'] !== undefined || t['motion/move'] !== undefined || t.ends !== undefined) {
+    if (rec) dropSolid(raw, rec)
+    notSolid.set(raw, (v.at || 0) + '/' + (v.passable || 0))
+    return
+  }
+  const s = t.size || { x: 1, y: 1, z: 1 }, r = t.rotation || { x: 0, y: 0, z: 0 }
+  const moved = !rec || rec.va !== (v.at || 0) || rec.vs !== (v.size || 0) || rec.vr !== (v.rotation || 0)
+  // the shape's key is read when the thing changed, and now and then besides (a wall broken in place)
+  let key = rec ? rec.key : undefined
+  if (!rec || moved || look) key = keyOf ? keyOf(t) : name
+  if (rec && (rec.key !== key || rec.space !== a.space || rec.sx !== s.x || rec.sy !== s.y || rec.sz !== s.z)) { dropSolid(raw, rec); rec = null }
+  if (!rec) {
+    const p = place(a.space)
+    let desc = solidDesc(t, s, key)
+    if (!desc) { notSolid.set(raw, (v.at || 0) + '/' + (v.passable || 0)); return }
+    desc = desc.setTranslation(a.x, a.y, a.z).setRotation(quatYXZ(r.x, r.y, r.z))
+    const collider = p.world.createCollider(desc)
+    p.handles.set(collider.handle, t)
+    rec = { space: a.space, collider, key, sx: s.x, sy: s.y, sz: s.z, box: key === null || !solidShape || !(solidShape(t, key)?.length >= 9) }
+    solids.set(raw, rec)
+  } else if (moved) { rec.collider.setTranslation({ x: a.x, y: a.y, z: a.z }); rec.collider.setRotation(quatYXZ(r.x, r.y, r.z)) }
+  rec.va = v.at || 0; rec.vs = v.size || 0; rec.vr = v.rotation || 0; rec.vp = v.passable || 0
 }
 
 // After the game's step: dynamic bodies fall and tumble; their things follow.
@@ -407,7 +430,7 @@ export function moveThing(t, dt) {
   const mv = p.controller.computedMovement()
   const grounded = p.controller.computedGrounded()
   a[1] += mv.x; a[2] += mv.y; a[3] += mv.z
-  W.version++; t.__raw.__v.at = W.version
+  noted(t.__raw, 'at')
   if (grounded && m.vy < 0) m.vy = 0
   if (want.y > 0 && mv.y < want.y * 0.5) m.vy = Math.min(m.vy, 0) // a ceiling
   m.airborne = !grounded
@@ -454,6 +477,6 @@ export function blocked(space, x, y, z, radius, height, skip) {
   if (hit) return true
   return !!p.pieces && (!!deep.ray(space, x - radius, y, z, 1, 0, 0, radius * 2) || !!deep.ray(space, x, y, z - radius, 0, 0, 1, radius * 2))
 }
-export function resetPhysics() { lastStamp = ''; for (const p of places.values()) p.world.free(); places.clear(); bodies.clear(); solids.clear(); joints.clear(); contacts.length = 0 }
+export function resetPhysics() { lastStamp = ''; solidFrame = -1; solidLists = []; for (const p of places.values()) p.world.free(); places.clear(); bodies.clear(); solids.clear(); joints.clear(); contacts.length = 0 }
 // for looking into: each drawn solid, what it is and where its box is
 export function solidList() { const o = []; for (const [t, r] of solids) { const k = Object.keys(t).filter((n) => !n.startsWith('__') && n !== 'at' && n !== 'size' && n !== 'rotation'); o.push({ id: t.__id, kinds: k.slice(0, 8).join(','), key: String(r.key).slice(0, 60), box: !!r.box, space: r.space, at: [t.at.x, t.at.y, t.at.z].map((v) => +v.toFixed(2)), size: [r.sx, r.sy, r.sz].map((v) => +(+v).toFixed(2)) }) } return o }

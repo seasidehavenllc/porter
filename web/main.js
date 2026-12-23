@@ -50,7 +50,7 @@ const engine = createEngine({
 const platform = attachInput(input, canvasEl, pointer, canvas, pointers)
 
 // a folder's own yml: [folder, its tools]
-const parts = ymls.filter(([f]) => f.includes('/')).map(([f, t]) => { try { return [f.slice(0, f.lastIndexOf('/')), YAML.parse(t)?.tools] } catch { return [f, null] } }).filter(([, t]) => Array.isArray(t))
+const parts = ymls.filter(([f]) => f.includes('/')).map(([f, t]) => { try { return [f.slice(0, f.lastIndexOf('/')), (typeof t === 'string' ? YAML.parse(t) : t)?.tools] } catch { return [f, null] } }).filter(([, t]) => Array.isArray(t))
 if (models.length) await (await import('../runtime/models.js')).loadModels(models, (e) => console.warn('porter: model ' + e))
 ;(window.__porter ||= {}).stage = 'the game\'s files'
 await engine.load(modules, worldYml, { library: libTools, parts })
@@ -112,13 +112,17 @@ const onBox = (t, o, d) => { let near = 0, far = 1e9; const a = t.at, s = t.size
   for (let i = 0; i < 3; i++) { const h = Math.abs(s[i]) / 2; if (Math.abs(q[i]) < 1e-9) { if (Math.abs(p[i]) > h) return -1; continue } const u = (-h - p[i]) / q[i], v = (h - p[i]) / q[i]; near = Math.max(near, Math.min(u, v)); far = Math.min(far, Math.max(u, v)) }
   return near <= far ? near : -1 }
 const named = (v, k) => Object.assign(v, Object.fromEntries(k.map((n, i) => [n, v[i]]))), PLACE = ['space', 'x', 'y', 'z'], WAY = ['x', 'y', 'z']
-let drawnProps = null
+let drawnProps = null, pointedAt = '', pointedAgo = 0
 function pointAt() {
   if (!pointed) return
   const ray = renderer?.rayAt(document.pointerLockElement ? innerWidth / 2 : pointer.x, document.pointerLockElement ? innerHeight / 2 : pointer.y)
   if (!ray) return
   drawnProps ||= [...engine.mods].filter(([, m]) => 'schema' in m && ('mesh' in m || 'vertexCount' in m || 'model' in m) && m.pointerEvents !== 'none').map(([n]) => n)
   const { space, origin, direction } = ray, own = mainCamera?.thing
+  // (on a phone, with no finger come down or moved since: what is under it is looked for now and then, its ray always)
+  const here = pointer.x + ',' + pointer.y
+  if (pointer.touch && here === pointedAt && ++pointedAgo < 8) { pointer.origin = named([space, ...origin], PLACE); pointer.direction = named([...direction], WAY); return }
+  pointedAt = here; pointedAgo = 0
   let hit = null
   try { hit = raycast([space, ...origin], direction, 2000, (t) => t === own || renderer.unpointed(t) || (me && t.player === me)) } catch {}
   let far = hit ? hit.distance : 2000, thing = hit?.thing || null, glass = null, top = -Infinity
@@ -139,6 +143,16 @@ function pointAt() {
 }
 let upAt = 0, pictures = 0
 // (the world comes up as one, behind the menu, once what is near stands: not piece by piece. Never long: a slow one is shown as it is)
+// A menu's place as it last looked, shown at the next start until the world itself is up (index.html puts it there).
+let kept = false
+function keepLast() {
+  kept = true
+  try {
+    const c = document.createElement('canvas'), k = Math.min(1, 900 / Math.max(canvasEl.width, canvasEl.height)); c.width = Math.round(canvasEl.width * k); c.height = Math.round(canvasEl.height * k)
+    c.getContext('2d').drawImage(canvasEl, 0, 0, c.width, c.height)
+    c.toBlob((b) => { if (!b) return; const r = new FileReader(); r.onload = () => { try { localStorage.setItem('porter.last', innerWidth + 'x' + innerHeight + '|' + r.result) } catch {} }; r.readAsDataURL(b) }, 'image/jpeg', 0.8)
+  } catch {}
+}
 let worldUp = false
 canvasEl.style.opacity = 0; canvasEl.style.transition = 'opacity .4s'
 // Where a picture's time goes, written on the glass: three fingers held a second show it and put it away
@@ -178,9 +192,10 @@ function frame(now) {
   if (renderer && pointer.touch) renderer.idle = menuUp()
   try { renderer?.frame(engine.me) } catch (e) { renderProblem('stopped: ' + e.message); renderer = null }
   lap('draw')
+  if (whole && !kept && pointer.touch && now - whole > 6000 && menuUp()) keepLast()
   boxes.draw()
   lap('boxes')
-  if (!worldUp && renderer && (whole || (upAt && now - upAt > 2500))) { worldUp = true; canvasEl.style.opacity = 1 }
+  if (!worldUp && renderer && (whole || (upAt && now - upAt > 2500))) { worldUp = true; canvasEl.style.opacity = 1; setTimeout(() => document.getElementById('last')?.remove(), 700) }
   if (!whole && renderer) { const up = now - (upAt ||= now); if (++pictures > 2 && (up > 12000 || (renderer.stats.ready && renderer.made))) { whole = now; renderer.hurry = false } }
   stickRing()
   platform.endFrame()
