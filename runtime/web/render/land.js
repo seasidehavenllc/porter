@@ -130,7 +130,7 @@ export function createLandDrawing({ device, land, sink = 0.02 }) {
   }
   return {
     // the pieces to draw for an eye at a place, those still to make started within the time there is
-    gather(space, eye, sides, fw, seenTo = Infinity) {
+    gather(space, eye, sides, fw, seenTo = Infinity, spare = null) {
       frameNo++; seen = seenTo
       out = []; wanted = []
       const M = size(TOP)
@@ -139,7 +139,7 @@ export function createLandDrawing({ device, land, sink = 0.02 }) {
       if (wanted.length) {
         // at first a good part of each frame, so the place stands soon; then what a frame can spare
         if (first !== space + 1) { first = space + 1; made = 0 }
-        const until = performance.now() + (made < 700 ? 24 : 3.5)
+        const until = performance.now() + (spare ?? (made < 700 ? 24 : 3.5))
         wanted.sort((a, b) => a[0] - b[0])
         for (const [, c] of wanted) { make(c); if (performance.now() > until) break }
       }

@@ -96,7 +96,7 @@ function renderProblem(m) {
 async function picture() {
 const libs = (await Promise.all((library || []).map(([n, load]) => load().then((m) => [n, m], () => null)))).filter(Boolean)
 window.__porter.stage = 'the picture'
-const apart = peopleHere ? await peopleApart(data) : null
+const apart = peopleHere ? peopleApart(data) : null
 try { renderer = await createRenderer(canvasEl, { apart, mods: new Map([...[...(engine.libProps || [])].filter(([, m]) => m.shader), ...engine.mods]), libs, data, imported, emits, onError: renderProblem }); renderer.hurry = true; engine.settled('gpu') } catch (e) { renderProblem('could not start: ' + e.message) }
 }
 
@@ -158,13 +158,14 @@ canvasEl.style.opacity = 0; canvasEl.style.transition = 'opacity .4s'
 // Where a picture's time goes, written on the glass: three fingers held a second show it and put it away
 let gauge = null, lapAt = 0, laps = {}, gaugeN = 0, gaugeAt = 0, card = 0
 function lap(what) { if (!gauge) return; const t = performance.now(); if (what) laps[what] = (laps[what] || 0) + t - lapAt; lapAt = t }
+let worstGap = 0 // the longest wait between two pictures since the last telling
 function told() {
   if (!gauge) return
   const now = performance.now(), s = renderer?.stats || {}
   if (++gaugeN % 15 === 0 && renderer) renderer.device.queue.onSubmittedWorkDone().then(() => { card += (performance.now() - now - card) * 0.3 })
   if (now - gaugeAt < 1000) return
-  gauge.textContent = `${(gaugeN * 1000 / (now - gaugeAt)).toFixed(0)} a second  ${Object.entries(laps).map(([k, v]) => k + ' ' + (v / gaugeN).toFixed(1)).join('  ')}  card ${card.toFixed(0)}\n${canvasEl.width}x${canvasEl.height}  detail ${s.detail}  draws ${s.draws}  tris ${Math.round((s.triangles || 0) / 1000)}k\n${(s.costs || []).slice(0, 7).map(([n, [t, d, c]]) => `${n} ${Math.round(t / 1000)}k/${c}`).join('  ')}`
-  gaugeAt = now; gaugeN = 0; laps = {}
+  gauge.textContent = `${(gaugeN * 1000 / (now - gaugeAt)).toFixed(0)} a second  ${Object.entries(laps).map(([k, v]) => k + ' ' + (v / gaugeN).toFixed(1)).join('  ')}  card ${card.toFixed(0)}\n${canvasEl.width}x${canvasEl.height}  detail ${s.detail}  longest ${worstGap.toFixed(0)}  ${renderer?.people || ''}${renderer?.made ? '' : '  still making'}\ndraws ${s.draws}  tris ${Math.round((s.triangles || 0) / 1000)}k\n${(s.costs || []).slice(0, 7).map(([n, [t, d, c]]) => `${n} ${Math.round(t / 1000)}k/${c}`).join('  ')}`
+  gaugeAt = now; gaugeN = 0; laps = {}; worstGap = 0
 }
 let threeAt = 0
 const three = (e) => { clearTimeout(threeAt); if (e.touches.length >= 3) threeAt = setTimeout(() => {
@@ -175,6 +176,7 @@ for (const k of ['touchstart', 'touchend', 'touchcancel']) addEventListener(k, t
 function frame(now) {
   requestAnimationFrame(frame)
   const frameDt = Math.min(Math.max((now - last) / 1000, 0), 0.1) // the real time this picture covers
+  if (gauge) worstGap = Math.max(worstGap, now - last)
   acc = Math.min(acc + (now - last) / 1000, 0.25)
   last = now
   platform.poll()
