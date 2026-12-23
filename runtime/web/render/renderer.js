@@ -827,6 +827,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   // takes no lod is made once). Each is kept by its own key; one not drawn for a while is let go.
   // (all at once, as the shape is made: its corners are not kept)
   // (one of its finenesses at a time: a picture gives making only so long, and the next shape waits for the last one's)
+  let begun1 = null // a shape built, not yet laid on the card
   let thinning = null, spentTill = 0, begunAt = 0, ring = 48, meshFar = 0, beyond = 0, near = 0
   const tooLong = () => builtNow > 0 && performance.now() > spentTill
   function thinOn() { while (thinning && !tooLong()) { builtNow++; if (thinning.next().done) thinning = null } }
@@ -864,7 +865,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     return out
   }
   // A person: made on the thread apart where there is one (nothing of them to draw till they come), else here
-  let makers = apart, known = false, missing = 0, personRest = 0, madeHere = 0
+  let able = apart, known = false, missing = 0, personRest = 0, madeHere = 0
   const alone = new Set() // people the thread apart could not make
   const making = new Map() // key -> when it was asked for
   function personLaid(key, made, part) {
@@ -884,7 +885,9 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     return o
   }
   function personFor(t, key, mod, part) {
-    if (making.has(key) || (makers && !known && making.size)) return undefined // (the first tells what a making reads)
+    // (a thread not up within a few seconds of play is not waited for: who is needed now is made here, one now and then)
+    const makers = able && !(apart.up === false && !idle && performance.now() - apart.since > 8000) ? able : null
+    if (makers && (making.has(key) || (!known && making.size))) return undefined // (the first tells what a making reads)
     // (before one is made it is not known what a making reads: all that can be told of them is)
     const guess = !readsOf.get('avatar') && makers && !alone.has(key) && mod === avatarArt ? [...(t.__raw || t).__props].filter((p) => told(t, [p])) : null
     const reads = guess || readsOf.get('avatar'), plain = makers && reads && !alone.has(key) && mod === avatarArt ? told(t, reads) : null
@@ -898,7 +901,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
         known = true
         if (costly) console.log(`porter made avatar apart ${Math.round(performance.now() - making.get(key))} ms ${[made.fine, ...(made.coarse || [])].filter(Boolean).map((a) => ((a.verts.byteLength + a.index.byteLength) / 1e6).toFixed(1))} MB${more.length ? ' again ' + more.filter((r) => !reads.includes(r.split('\u0000')[0])).join(' ').slice(0, 200) : ''}`)
         making.delete(key)
-      }, (e) => { console.warn('porter: a person is made on the main thread: ' + (e?.message || e)); if (e?.gone) { makers = null; making.clear() } else { alone.add(key); known = true; making.delete(key) } })
+      }, (e) => { console.warn('porter: a person is made on the main thread: ' + (e?.message || e)); if (e?.gone) { able = null; making.clear() } else { alone.add(key); known = true; making.delete(key) } })
       return undefined
     }
     // (made here it holds the picture up: never two in a row while a game is played)
@@ -925,12 +928,17 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     if (name === 'avatar') return personFor(t, key, mod, part)
     // (what is near is made first, and only so much of it in one picture; what waits is drawn as fine or coarse as there is)
     if (meshFar > ring || thinning || tooLong()) { for (const q of [key, key + '#1', key + '#2', key + '#3']) { const o = meshes.get(q); if (o) { o.used = frameNo; return o } } if (meshFar > ring) beyond++; else near++; return undefined }
+    // (a large one's second half waits for the next picture; till it is laid no other is begun)
+    const slot = () => name + '\n' + key + '\n' + lod
+    if (begun1 && begun1.slot !== slot()) { if (frameNo - begun1.at < 20) { near++; return undefined } begun1 = null }
     builtNow++
     try {
-      const r = new Set()
+      const r = new Set(begun1?.r)
       const T0 = performance.now()
-      const built = buildMesh(mod.mesh, takesThing ? recordProxy(t, r) : undefined, lod), T1 = performance.now()
+      const ready = begun1, built = ready ? ready.built : buildMesh(mod.mesh, takesThing ? recordProxy(t, r) : undefined, lod), T1 = performance.now()
+      begun1 = null
       if (takesThing) { reads = [...new Set([...(reads || []), ...r])]; readsOf.set(name, reads); key = keyOf(name, t, reads) } // every read any thing of this mesh made: one thing's fewer reads must not unkey the others' meshes, or each frame rebuilds them
+      if (!ready && built && phone && !idle && !hurry && T1 - T0 > 6) { begun1 = { slot: slot(), built, r, at: frameNo }; near++; return undefined }
       let made = null
       if (built) { let arr = (made = pack(built, part)); let laid = null; const same = name !== 'avatar' && !built.who ? name + markOf(arr) : null, had = same && alike.get(same); if (had) { had.used = frameNo; if (!lod && !solidTris.has(key)) solidTris.set(key, had.tris ||= built.std ? trisOf(built.std) : NONE); meshes.set(lod ? key + '#' + lod : key, had); return had } if (name !== 'avatar' && !built.who && mod.instances === undefined && !part.vertexCount) { const st = part.isStd ? STRIDE * 4 : part.pk.stride; if (arr.byteLength / st > 6000) { laid = patched(arr, st); arr = made = part.isStd ? new Float32Array(laid.out.buffer) : new Uint8Array(laid.out.buffer) } } m = upload(arr, part); if (same) { m.same = same; alike.set(same, m) } if (laid) m.patches = laid.patches; if (name === 'avatar' && !part.isStd) m.packed = arr; m.who = built.who; m.used = frameNo } else m = null
       if (m && name !== 'avatar' && !built.who && m.count > 6000 && mod.instances === undefined) thinning = thinFrom(m, made, part.isStd ? STRIDE * 4 : part.pk.stride, built.std, part)
@@ -944,7 +952,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   // meshes not drawn for a while (some 20 seconds of frames) give their memory back: a phone has little of it
   let frameNo = 0
   function letGo() {
-    for (const [k, m] of meshes) if (m && m.buf && frameNo - (m.used || 0) > (k.startsWith('avatar') && !makers ? 7200 : 1200)) { drop(m); alike.delete(m.same); meshes.delete(k) }
+    for (const [k, m] of meshes) if (m && m.buf && frameNo - (m.used || 0) > (k.startsWith('avatar') && !able ? 7200 : 1200)) { drop(m); alike.delete(m.same); meshes.delete(k) }
   }
 
   // Drawn things are solid by their own shape: physics asks for a thing's triangles (unit box) by
@@ -1559,7 +1567,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const kept = () => [...meshes].map(([k, m]) => [k.slice(0, 300), m ? m.count : 0])
   const solidBytes = () => { let n = 0; for (const a of solidTris.values()) n += a?.byteLength || 0; return n }
   // (while the cover is up: everyone there is made at once, one a picture; made: none is left to make)
-  return { get people() { return `people ${makers ? apart.state : apart?.state || 'here'}, ${madeHere} here, ${making.size} making` }, set costly(v) { costly = v }, set idle(v) { idle = v }, set hurry(v) { hurry = v }, get made() { return allIn && !pressing && !(landPart && land3?.waiting) && (makers ? !missing && !thinning : !unmade) }, get later() { return [later.size, shadeWanted.size, laterBusy, pressing, frameNo] }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
+  return { get people() { return `people ${able ? apart.state : apart?.state || 'here'}, ${madeHere} here, ${making.size} making${apart?.said ? '\n' + apart.said : ''}` }, set costly(v) { costly = v }, set idle(v) { idle = v }, set hurry(v) { hurry = v }, get made() { return allIn && !pressing && !(landPart && land3?.waiting) && (able ? !missing && !thinning : !unmade) }, get later() { return [later.size, shadeWanted.size, laterBusy, pressing, frameNo] }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
 }
 
 function num(v) { return typeof v === 'number' ? v : typeof v === 'boolean' ? +v : Number(v) || 0 }
