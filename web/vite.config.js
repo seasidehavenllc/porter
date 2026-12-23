@@ -1,5 +1,6 @@
 // The porter's web build. GAME=<folder of a Spawn game> picks the game.
 import { puts } from '../runtime/puts.js'
+import { noBar } from '../runtime/bars.js'
 import { storeNames } from '../src/assets.js'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -213,7 +214,7 @@ function game() {
         if (inside(GAME, importer) && inside(GAME, at) && ![at, at + '.js', at + '.mjs'].some((c) => fs.existsSync(c) && !stray(c))) return libFile(name(GAME)) || '\0missing:lib/' + name(GAME)
       }
     },
-    transform(code, id) { const f = id.split('?')[0]; if (/\.m?js$/.test(f) && inside(GAME, f) && !f.includes('/node_modules/')) { const t = puts(code); if (t !== null) return { code: t, map: null } } },
+    transform(code, id) { const f = id.split('?')[0]; if (/\.m?js$/.test(f) && inside(GAME, f) && !f.includes('/node_modules/')) { const b = noBar(code), t = puts(b ?? code) ?? b; if (t !== null) return { code: t, map: null } } },
     load(id) {
       if (id.startsWith('\0missing:')) return `export default new Proxy(function(){},{get:()=>()=>{}});console.warn('porter: no library module ${id.slice(9)}')`
       // the game's own art of its people, for the thread apart (web/people-worker.js)

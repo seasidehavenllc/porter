@@ -43,8 +43,8 @@ export function coarser(arr, pk, cell) {
 }
 const noTable = () => null, noDye = () => {}
 export const cornered = (art) => art && typeof art.mesh === 'function' && art.attributes && 'bones' in art.attributes && 'tone' in art.attributes && 'weights' in art.attributes
-function cornerArt(art) {
-  try { bodyOfArt(typeof art.body === 'function' ? art.body() : art.body) } catch { bodyOfArt(null) }
+function cornerArt(art, person) {
+  try { bodyOfArt(typeof art.body === 'function' ? art.body() : art.body, person) } catch { bodyOfArt(null) }
   let at = 3
   const fields = {}
   for (const [n, f] of Object.entries(art.attributes)) { const c = formatComponents(f); fields[n] = at; at += c }
@@ -78,12 +78,13 @@ function cornerArt(art) {
 
 // The same art drawn by its own shader: its corners as it laid them, its motionSkin the porter's. Where its
 // shader asks for what only Spawn's frame has, the art is drawn as cornerArt does instead.
-export function ownArt(art) {
+// (person: the game's own lib/avatar/person, where it has one: its people's joints)
+export function ownArt(art, person = null) {
   const names = Object.keys(art.attributes), sizes = names.map((n) => formatComponents(art.attributes[n]))
   const offset = {}; { let o = 3; names.forEach((n, i) => { offset[n] = o; o += sizes[i] }) }
   return {
     ...art,
-    instead: cornerArt(art),
+    instead: cornerArt(art, person),
     mesh(m, lod, t) {
       // the game's own art makes the person, from their description: where the thing names a file of the
       // game's (people/x.json), its text is handed over, as the game's own host does. Only what a game's art

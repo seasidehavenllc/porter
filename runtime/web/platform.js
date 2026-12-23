@@ -227,7 +227,7 @@ let upAt = -1e9, up = false
 // (asking a box its style costs the page its layout: ten times a second is soon enough)
 export function menuUp() {
   const now = performance.now()
-  if (now - upAt > 100) { upAt = now; up = menuNow() }
+  if (now - upAt > 250) { upAt = now; up = menuNow() }
   return up
 }
 function menuNow() {
