@@ -3,7 +3,8 @@ run-name: In an iPhone simulator
 on: workflow_dispatch
 jobs:
   sim:
-    runs-on: macos-latest
+    strategy: { fail-fast: false, matrix: { mac: [macos-latest, macos-15] } }
+    runs-on: ${{ matrix.mac }}
     timeout-minutes: 45
     env: { REPO: dead-street-spawn, GAME: "@skooby/dead-street-survive-the-horde-2", ELECTRON_SKIP_BINARY_DOWNLOAD: 1 }
     steps:
