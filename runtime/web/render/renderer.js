@@ -822,7 +822,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     for (const r of reads) { const [a, b] = r.split('\u0000'); const v = b === undefined ? t[a] : t[a]?.[b]; k += '|' + (v && typeof v === 'object' ? JSON.stringify(v, thingAsId) : v) }
     return k
   }
-  let builtNow = 0, restTill = 0, hurry = false, unmade = true
+  let builtNow = 0, restTill = 0, hurry = false, eased = false, unmade = true
   // lod: how fine a thing is made, 0 its finest to 3 its coarsest, by how large it is on the glass (a mesh that
   // takes no lod is made once). Each is kept by its own key; one not drawn for a while is let go.
   // (all at once, as the shape is made: its corners are not kept)
@@ -938,7 +938,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       const ready = begun1, built = ready ? ready.built : buildMesh(mod.mesh, takesThing ? recordProxy(t, r) : undefined, lod), T1 = performance.now()
       begun1 = null
       if (takesThing) { reads = [...new Set([...(reads || []), ...r])]; readsOf.set(name, reads); key = keyOf(name, t, reads) } // every read any thing of this mesh made: one thing's fewer reads must not unkey the others' meshes, or each frame rebuilds them
-      if (!ready && built && phone && !idle && !hurry && T1 - T0 > 6) { begun1 = { slot: slot(), built, r, at: frameNo }; near++; return undefined }
+      if (!ready && built && phone && (eased || (!idle && !hurry)) && T1 - T0 > 6) { begun1 = { slot: slot(), built, r, at: frameNo }; near++; return undefined }
       let made = null
       if (built) { let arr = (made = pack(built, part)); let laid = null; const same = name !== 'avatar' && !built.who ? name + markOf(arr) : null, had = same && alike.get(same); if (had) { had.used = frameNo; if (!lod && !solidTris.has(key)) solidTris.set(key, had.tris ||= built.std ? trisOf(built.std) : NONE); meshes.set(lod ? key + '#' + lod : key, had); return had } if (name !== 'avatar' && !built.who && mod.instances === undefined && !part.vertexCount) { const st = part.isStd ? STRIDE * 4 : part.pk.stride; if (arr.byteLength / st > 6000) { laid = patched(arr, st); arr = made = part.isStd ? new Float32Array(laid.out.buffer) : new Uint8Array(laid.out.buffer) } } m = upload(arr, part); if (same) { m.same = same; alike.set(same, m) } if (laid) m.patches = laid.patches; if (name === 'avatar' && !part.isStd) m.packed = arr; m.who = built.who; m.used = frameNo } else m = null
       if (m && name !== 'avatar' && !built.who && m.count > 6000 && mod.instances === undefined) thinning = thinFrom(m, made, part.isStd ? STRIDE * 4 : part.pk.stride, built.std, part)
@@ -1400,7 +1400,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       return px < 1 ? -1 : px > 160 ? 0 : px > 60 ? 1 : px > 20 ? 2 : 3
     }
     if (beyond && !near && !thinning && ring < 1e5) ring *= 1.6 // (all that is near stands: what is further is made)
-    builtNow = 0; missing = 0; beyond = 0; near = 0; { const n = performance.now(); spentTill = n + (hurry || idle ? Math.max(24, Math.min(120, (n - begunAt) * 0.4)) : phone ? 4 : 12); begunAt = n } // (where a picture takes long, as much of it as makes the place stand in the same time)
+    builtNow = 0; missing = 0; beyond = 0; near = 0; { const n = performance.now(); spentTill = n + (eased ? (idle ? 12 : hurry ? 7 : 4) : hurry || idle ? Math.max(24, Math.min(120, (n - begunAt) * 0.4)) : phone ? 4 : 12); begunAt = n } // (where a picture takes long, as much of it as makes the place stand in the same time)
     thinOn()
     if (phone) makeLater(space, at, hurry)
     if (++frameNo % 120 === 0) letGo()
@@ -1454,7 +1454,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     // (and after one is made, some pictures go by free of it: a making takes many pictures' time)
     unmade = builtNow > 0 || making.size > 0 || missing > 0 || !!thinning
     if (performance.now() >= restTill) for (const [name, mod, t, part] of later) { const t0 = performance.now(); meshFor(name, mod, t, part); if (making.size > 2) break; if (builtNow) { unmade = true; if (!hurry || phone) restTill = performance.now() + (performance.now() - t0) * 3; break } }
-    if (landPart && land3) for (const m of land3.gather(space, at, sides, fw, landPart.aired ? seenTo : Infinity, phone && !hurry && !idle ? Math.max(0.5, spentTill - performance.now()) : null)) { const first = inst.n / 2; pushInst(0xffffffff, 0); opaque.push([landPart, m, first, 1]) }
+    if (landPart && land3) for (const m of land3.gather(space, at, sides, fw, landPart.aired ? seenTo : Infinity, phone && (eased || (!hurry && !idle)) ? Math.max(0.5, spentTill - performance.now()) : null)) { const first = inst.n / 2; pushInst(0xffffffff, 0); opaque.push([landPart, m, first, 1]) }
     else if (landPart && land?.column) {
       const cx = Math.floor(at[0] / CH), cz = Math.floor(at[2] / CH), RR = 6
       for (let i = -RR; i <= RR; i++) for (let j = -RR; j <= RR; j++) {
@@ -1567,7 +1567,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const kept = () => [...meshes].map(([k, m]) => [k.slice(0, 300), m ? m.count : 0])
   const solidBytes = () => { let n = 0; for (const a of solidTris.values()) n += a?.byteLength || 0; return n }
   // (while the cover is up: everyone there is made at once, one a picture; made: none is left to make)
-  return { get people() { return `people ${able ? apart.state : apart?.state || 'here'}, ${madeHere} here, ${making.size} making${apart?.said ? '\n' + apart.said : ''}` }, set costly(v) { costly = v }, set idle(v) { idle = v }, set hurry(v) { hurry = v }, get made() { return allIn && !pressing && !(landPart && land3?.waiting) && (able ? !missing && !thinning : !unmade) }, get later() { return [later.size, shadeWanted.size, laterBusy, pressing, frameNo] }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
+  return { get people() { return `people ${able ? apart.state : apart?.state || 'here'}, ${madeHere} here, ${making.size} making${apart?.said ? '\n' + apart.said : ''}` }, set costly(v) { costly = v }, set idle(v) { idle = v }, set hurry(v) { hurry = v }, set calm(v) { eased = v }, get shading() { return laterBusy }, get made() { return allIn && !pressing && !(landPart && land3?.waiting) && (able ? !missing && !thinning : !unmade) }, get later() { return [later.size, shadeWanted.size, laterBusy, pressing, frameNo] }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
 }
 
 function num(v) { return typeof v === 'number' ? v : typeof v === 'boolean' ? +v : Number(v) || 0 }
