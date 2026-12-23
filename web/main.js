@@ -139,6 +139,23 @@ function pointAt() {
   pointer.instanceIndex = 0
 }
 let upAt = 0, pictures = 0
+// Where a picture's time goes, written on the glass: three fingers held a second show it and put it away
+let gauge = null, lapAt = 0, laps = {}, gaugeN = 0, gaugeAt = 0, card = 0
+function lap(what) { if (!gauge) return; const t = performance.now(); if (what) laps[what] = (laps[what] || 0) + t - lapAt; lapAt = t }
+function told() {
+  if (!gauge) return
+  const now = performance.now(), s = renderer?.stats || {}
+  if (++gaugeN % 15 === 0 && renderer) renderer.device.queue.onSubmittedWorkDone().then(() => { card += (performance.now() - now - card) * 0.3 })
+  if (now - gaugeAt < 1000) return
+  gauge.textContent = `${(gaugeN * 1000 / (now - gaugeAt)).toFixed(0)} a second  ${Object.entries(laps).map(([k, v]) => k + ' ' + (v / gaugeN).toFixed(1)).join('  ')}  card ${card.toFixed(0)}\n${canvasEl.width}x${canvasEl.height}  detail ${s.detail}  draws ${s.draws}  tris ${Math.round((s.triangles || 0) / 1000)}k\n${(s.costs || []).slice(0, 7).map(([n, [t, d, c]]) => `${n} ${Math.round(t / 1000)}k/${c}`).join('  ')}`
+  gaugeAt = now; gaugeN = 0; laps = {}
+}
+let threeAt = 0
+const three = (e) => { clearTimeout(threeAt); if (e.touches.length >= 3) threeAt = setTimeout(() => {
+  if (gauge) { gauge.remove(); gauge = null } else { gauge = document.createElement('pre'); gauge.id = 'gauge'; gauge.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%) rotate(' + (innerHeight > innerWidth ? 90 : 0) + 'deg);margin:0;z-index:9;pointer-events:none;font:11px/1.35 ui-monospace,monospace;color:#fff;background:#000b;padding:6px 8px;white-space:pre'; document.body.append(gauge); gaugeAt = performance.now(); gaugeN = 0; laps = {} }
+  if (renderer) renderer.costly = !!gauge
+}, 1000) }
+for (const k of ['touchstart', 'touchend', 'touchcancel']) addEventListener(k, three, { capture: true, passive: true })
 function frame(now) {
   requestAnimationFrame(frame)
   const frameDt = Math.min(Math.max((now - last) / 1000, 0), 0.1) // the real time this picture covers
@@ -151,13 +168,19 @@ function frame(now) {
   input.wantLock = aim
   pointAt()
   if (!aim && document.pointerLockElement) document.exitPointerLock()
+  lap(null)
   while (acc >= DT) { engine.step(DT); engine.net?.tick(DT); acc -= DT }
+  lap('game')
   engine.frame(now / 1000, frameDt) // games move the camera (and some, their player) by the picture's own time
+  lap('frame')
   try { renderer?.frame(engine.me) } catch (e) { renderProblem('stopped: ' + e.message); renderer = null }
+  lap('draw')
   boxes.draw()
+  lap('boxes')
   if (!coverAt) { const up = now - (upAt ||= now); if (++pictures > 2 && ((begun() && (up > 12000 || !renderer || (renderer.stats.ready && renderer.made))) || (up > 2500 && !begun()))) uncover() }
   stickRing()
   platform.endFrame()
+  told()
 }
 // The stick's ring on a phone's glass, for a game with input/control: the game says where it rests
 // (x, y, radius: parts of the glass's short edge, y up from the bottom; x below 0 hides it), the
@@ -170,6 +193,7 @@ ringEl.append(knobEl); document.body.append(ringEl)
 // one where the walking thumb lands on the left half, while it is down (so no menu wears it)
 const ownStick = [...engine.mods.values()].some((m) => m && typeof m.schema === 'object' && Object.values(m.schema).includes('stick'))
 const RESTING = { x: 0.24, y: 0.27, radius: 0.13, alpha: 0.6 }
+let ringLaid = ''
 function stickRing() {
   if (!pointer.touch) return
   let k
@@ -185,11 +209,14 @@ function stickRing() {
   // the default ring rests on the glass while the game is reading its stick (play, not its menus)
   const resting = k === RESTING && !st
   if (!input.ring || (!st && !begun()) || (k === RESTING && menuUp()) || (resting && (stickUse.read < 0 || stickUse.read < stickUse.step - 1))) { ringEl.style.display = 'none'; return }
-  const s = Math.min(innerWidth, innerHeight), r = k.radius * s
-  let cx = (k.x + k.dx) * s, cy = innerHeight - (k.y + k.dy) * s
+  const s = Math.min(canvas.width, canvas.height), r = k.radius * s
+  let cx = (k.x + k.dx) * s, cy = canvas.height - (k.y + k.dy) * s
   // a game that turns its picture a quarter on an upright phone has its bottom left at the glass's top left
   if (resting && turnedPicture()) { cx = k.y * s; cy = k.x * s }
   let kx = k.tx * s, ky = -k.ty * s; const n = Math.hypot(kx, ky); if (n > r) { kx *= r / n; ky *= r / n }
+  const laid = [cx, cy, r, kx, ky, k.alpha].join()
+  if (ringEl.style.display === 'block' && laid === ringLaid) return
+  ringLaid = laid
   Object.assign(ringEl.style, { display: 'block', left: cx - r + 'px', top: cy - r + 'px', width: 2 * r + 'px', height: 2 * r + 'px', opacity: String(Math.max(0.3, k.alpha || 0)) })
   knobEl.style.transform = `translate(calc(-50% + ${kx}px), calc(-50% + ${ky}px))`
 }

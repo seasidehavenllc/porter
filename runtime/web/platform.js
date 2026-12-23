@@ -147,6 +147,7 @@ export function attachInput(state, canvasEl, pointer, canvas, pointers = [pointe
   document.addEventListener('pointerlockchange', () => { state.locked = document.pointerLockElement === canvasEl })
 
   const resize = () => {
+    turnedAt = -1e9
     canvas.width = innerWidth; canvas.height = innerHeight
     const cs = getComputedStyle(document.documentElement)
     const inset = (n) => parseFloat(cs.getPropertyValue('--sa-' + n)) || 0
@@ -185,7 +186,13 @@ function* topBoxes() {
 }
 // A game that turns its picture a quarter on an upright phone (a frame of its own rotated 90deg) has its
 // left along the top of the glass and its bottom along the left
+let turned = false, turnedAt = -1e9
 export function turnedPicture() {
+  const now = performance.now()
+  if (now - turnedAt > 300) { turnedAt = now; turned = turnedNow() } // (looked for now and then: it reads the page's styles)
+  return turned
+}
+function turnedNow() {
   if (innerHeight <= innerWidth) return false
   const root = document.querySelector('[class^="pb"]')?.parentNode
   for (const el of root ? root.children : []) {

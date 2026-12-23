@@ -22,7 +22,7 @@ import { finishes } from '../../finishes.js'
 import { RIGS, rigOfThing, rig } from '../../rigs.js'
 import { makePasses } from './passes.js'
 import { mendLine, restOf } from './mend.js'
-import { withShadows, SUN_REACH, PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix, fixLogicMix, renameReserved, unreserved, OWN_FUNCTIONS } from './wgsl.js'
+import { withShadows, sunReachOf, PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix, fixLogicMix, renameReserved, unreserved, OWN_FUNCTIONS } from './wgsl.js'
 
 // the land: world-space cubes, each wearing the surface its voxel() names, else the land's dye
 const LAND_SHADER = `
@@ -155,10 +155,12 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const callTex = (t) => callTextures(t, textureDefs)
   const fixText = callTex
 
-  // the sun's shadows: on a computer; a phone goes without (?shadows=1, ?shadows=0 say so outright)
+  // the sun's shadows (?shadows=1, ?shadows=0 say so outright). A phone's are a smaller picture of less ground,
+  // thrown by its people and by what is light to draw, taken anew every other picture while it is short of time
   const askedShade = new URLSearchParams(globalThis.location?.search || '').get('shadows')
   const phone = (navigator.maxTouchPoints || 0) > 1 && Math.min(screen.width, screen.height) < 1100
-  const shadows = askedShade !== null ? askedShade !== '0' : !phone
+  const shadows = askedShade !== '0'
+  const SHADE = phone ? 1024 : 2048
   if (shadows) withShadows()
   const pool = collectShared(texts.map(fixText))
   const addPool = (text) => { for (const it of topLevel(text)) if (it.name && !pool.has(it.name) && !/^(vertex|fragment|keep|overlay|VertexOutput)$/.test(it.name)) pool.set(it.name, it) }
@@ -180,7 +182,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   // fields of things the shaders read: property_field(k), property_field_x(k)
   let slotSize = BASE_FIELDS
   const QCAP = 256
-  if (shadows) for (const it of topLevel(SUN_REACH)) if (!pool.has(it.name)) pool.set(it.name, it)
+  if (shadows) for (const it of topLevel(sunReachOf(SHADE, phone ? 1 : 4))) if (!pool.has(it.name)) pool.set(it.name, it)
   // by property, [offset, (t) => number]: a thing without the property costs nothing but its empty row
   const writersOf = new Map(), writersFor = (n) => writersOf.get(n) || writersOf.set(n, []).get(n)
   const accessors = []
@@ -340,11 +342,13 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const camBuf = device.createBuffer({ size: CAMERA_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   let thingBuf = device.createBuffer({ size: 4096, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   let boneBuf = device.createBuffer({ size: 4096, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  // the glass's size, kept: asked of the page, it lays the whole page out anew
+  let glassW = canvasEl.clientWidth, glassH = canvasEl.clientHeight
+  new ResizeObserver(() => { glassW = canvasEl.clientWidth; glassH = canvasEl.clientHeight }).observe(canvasEl)
   const lampBuf = device.createBuffer({ size: 141 * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const repeatSampler = device.createSampler({ addressModeU: 'repeat', addressModeV: 'repeat', magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' })
   const linearSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' }), nearestSampler = device.createSampler({})
   const clampSampler = device.createSampler({ magFilter: 'nearest', minFilter: 'linear' })
-  const SHADE = 2048
   const shadeTex = shadows ? device.createTexture({ size: [SHADE, SHADE], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING }) : null
   const noShade = shadows ? device.createTexture({ size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING }) : null
   const shadeSampler = shadows ? device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' }) : null
@@ -583,7 +587,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       ...(composed.cuts ? { fragment: { module, entryPoint: 'ks_', targets: [] } } : {}),
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 2 },
-    })).catch(() => null) : null
+    })).catch((e) => { console.warn(`porter: ${name} throws no shadow: ${String(e?.message || e).slice(0, 400)}`); return null }) : null
     return { pipeline, shade, group1: g1.group, isStd, layout, floats, pk, vertexCount, blend: !!blend, fallback }
   }
   const OVER = { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } }
@@ -805,7 +809,9 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     if (!made.fine) { meshes.set(key, null); return null }
     const lay = (a) => { const l = upload(a.verts), i = a.index; l.index = device.createBuffer({ size: Math.ceil(i.byteLength / 4) * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(l.index, 0, i, 0, i.length & ~1); if (i.length & 1) device.queue.writeBuffer(l.index, (i.length & ~1) * i.BYTES_PER_ELEMENT, new Uint8Array([...new Uint8Array(i.buffer, (i.length - 1) * i.BYTES_PER_ELEMENT, i.BYTES_PER_ELEMENT), 0, 0]), 0, 4); l.indexFormat = i.BYTES_PER_ELEMENT === 2 ? 'uint16' : 'uint32'; l.count = i.length; l.who = made.who; l.used = frameNo; return l }
     const m = lay(made.fine); meshes.set(key, m)
-    made.coarse.forEach((a, i) => meshes.set(key + '#' + (i + 1), lay(a)))
+    // (their shadow is thrown by a coarser making of them)
+    const far = made.coarse.map((a, i) => { const l = lay(a); meshes.set(key + '#' + (i + 1), l); return l })
+    if (far[1]) m.light = far[0].light = far[1]
     return m
   }
   const readAs = (reads) => { const all = [...new Set([...(readsOf.get('avatar') || []), ...reads])]; readsOf.set('avatar', all); return all }
@@ -1073,7 +1079,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     if (lamps.length > LAMPS) { lamps.sort((x, y) => y[7] - x[7]); lamps.length = LAMPS }
     for (const l of lamps) l[7] = 0
     device.queue.writeBuffer(lampBuf, 0, new Float32Array(lamps.flat().concat([0, 0, 0, 0, 0, 0, 0, 0]).slice(0, 520)))
-    device.queue.writeBuffer(lampBuf, 136 * 16, new Float32Array([canvasEl.clientWidth || 1, canvasEl.clientHeight || 1, 0, 0]))
+    device.queue.writeBuffer(lampBuf, 136 * 16, new Float32Array([glassW || 1, glassH || 1]))
     return { sun, lamps: lamps.length }
   }
 
@@ -1082,7 +1088,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const inst = { a: new Uint32Array(4096), n: 0 }
   const pushInst = (slot, i) => { if (inst.n + 2 > inst.a.length) { const b = new Uint32Array(inst.a.length * 2); b.set(inst.a); inst.a = b } inst.a[inst.n++] = slot; inst.a[inst.n++] = i }
   const stats = { get ready() { return looksIn !== null }, get surfaces() { return looksIn || 0 } }
-  let detail = 1
+  let detail = phone ? 0.5 : 1 // (a phone starts at half the small things, and earns more by being quick)
   // render scale: ?scale=0.5 draws at half resolution (slow GPUs, phones)
   const renderScale = Math.min(2, Math.max(0.25, Number(new URLSearchParams(location.search).get('scale')) || 1))
 
@@ -1120,20 +1126,27 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   // never under 1.5 pixels a screen point on sharp screens (under it the picture goes soft); a slow frame that
   // is the game's own work, not drawing, gains nothing from fewer pixels
   const floor = Math.min(1.5, devicePixelRatio)
-  let dyn = Math.min(2, devicePixelRatio), lastT = 0, slow = 0, quick = 0
+  let dyn = Math.min(2, devicePixelRatio), lastT = 0, slow = 0, quick = 0, avg = 16, tried = null, giveUp = 0
   function pace() {
     const now = performance.now(), dt = now - lastT; lastT = now
     if (fixedScale || dt <= 0 || dt > 250) return
     if (dt > 18.5) { slow++; quick = 0 } else if (dt < 17.2) { quick++; slow = Math.max(0, slow - 1) }
     // (below the floor only where a picture still takes far too long: under 40 a second)
-    if (slow > 20) { dyn = Math.max(dt > 25 ? Math.min(1, devicePixelRatio) : Math.min(floor, dyn), dyn * 0.88); slow = 0 }
-    else if (quick > 180) { dyn = Math.min(Math.min(2, devicePixelRatio), dyn * 1.06); quick = 0 }
+    avg += (dt - avg) * 0.06
+    // fewer pixels that made no picture quicker are given back: the time goes elsewhere, and they only blur
+    if (tried && ++tried.n > 60) { if (avg > tried.avg * 0.93) { dyn = tried.dyn; giveUp = now + 20000 } tried = null; slow = 0 }
+    if (slow > 20) {
+      slow = 0
+      // first fewer of the many small things a file draws by `detail`, then fewer pixels
+      if (detail > (phone ? 0.25 : 0.5)) detail /= 2
+      else if (!tried && now > giveUp) { const to = Math.max(avg > 25 ? Math.min(1, devicePixelRatio) : Math.min(floor, dyn), dyn * 0.8); if (to < dyn) { tried = { dyn, avg, n: 0 }; dyn = to } }
+    } else if (quick > 180) { quick = 0; if (dyn < Math.min(2, devicePixelRatio)) dyn = Math.min(Math.min(2, devicePixelRatio), dyn * 1.06); else if (detail < 1) detail = Math.min(1, detail * 1.25) }
   }
   // the ray from the eye through a place on the glass (css pixels): where it starts and the way it goes
   let looks = null
   function rayAt(x, y) {
     if (!looks) return null
-    const u = (x / (canvasEl.clientWidth || 1)) * 2 - 1, v = 1 - (y / (canvasEl.clientHeight || 1)) * 2, m = looks.inv
+    const u = (x / (glassW || 1)) * 2 - 1, v = 1 - (y / (glassH || 1)) * 2, m = looks.inv
     const un = (z) => { const o = [0, 1, 2, 3].map((r) => m[r] * u + m[4 + r] * v + m[8 + r] * z + m[12 + r]); return [o[0] / o[3], o[1] / o[3], o[2] / o[3]] }
     if (looks.flat) { const p = un(0.5); return { space: looks.space, origin: p, direction: looks.fw } }
     const p = un(0.9), d = [p[0] - looks.at[0], p[1] - looks.at[1], p[2] - looks.at[2]], l = Math.hypot(...d) || 1
@@ -1141,11 +1154,11 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   }
   // a thing whose file says pointerEvents "none" is not what a pointer is on
   const unpointed = (t) => { let shown = false; for (const p of t.__props || []) { const m = mods.get(p); if (m && ('mesh' in m || 'vertexCount' in m || 'model' in m)) { if (m.pointerEvents !== 'none') return false; shown = true } } return shown }
-  const costly = /[?&]gpudebug\b/.test(globalThis.location?.search || '')
+  let costly = /[?&]gpudebug\b/.test(globalThis.location?.search || '')
   function frame(me) {
-    pace(); stats.scale = +dyn.toFixed(2)
+    pace(); stats.scale = +dyn.toFixed(2); stats.detail = +detail.toFixed(2)
     const sc = fixedScale ? devicePixelRatio * renderScale : dyn
-    const w = Math.max(1, Math.floor(canvasEl.clientWidth * sc)), h = Math.max(1, Math.floor(canvasEl.clientHeight * sc))
+    const w = Math.max(1, Math.floor(glassW * sc)), h = Math.max(1, Math.floor(glassH * sc))
     if (canvasEl.width !== w || canvasEl.height !== h) { canvasEl.width = w; canvasEl.height = h }
     if (!depth || dw !== w || dh !== h) {
       depth?.destroy(); hdr?.destroy()
@@ -1185,10 +1198,12 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     device.queue.writeBuffer(camBuf, 0, cam)
     // the sun's view: a square of ground before the eye, moved by whole texels so its edges hold still
     const shading = shadows && !flat && L.sun.color.some((x) => x > 0.02)
-    if (shadows) {
-      const HALF = 45, D = L.sun.dir, l = Math.hypot(...D) || 1, d = D.map((x) => x / l), a = Math.abs(d[1]) > 0.99 ? [1, 0, 0] : [0, 1, 0]
+    // (what is not taken anew keeps the view it was taken by, so its shadows stay where they lay)
+    const retake = shadows && !(phone && shading && detail < 1 && frameNo % 2)
+    if (retake) {
+      const HALF = phone ? 24 : 45, AHEAD = phone ? 14 : 28, D = L.sun.dir, l = Math.hypot(...D) || 1, d = D.map((x) => x / l), a = Math.abs(d[1]) > 0.99 ? [1, 0, 0] : [0, 1, 0]
       const X = [a[1] * d[2] - a[2] * d[1], a[2] * d[0] - a[0] * d[2], a[0] * d[1] - a[1] * d[0]], xl = Math.hypot(...X), x = X.map((v) => v / xl), y = [d[1] * x[2] - d[2] * x[1], d[2] * x[0] - d[0] * x[2], d[0] * x[1] - d[1] * x[0]]
-      const c = [at[0] - R[2] * 28, at[1] - R[6] * 10, at[2] - R[10] * 28], dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2], T = (2 * HALF) / SHADE, u = Math.round(dot(c, x) / T) * T, v = Math.round(dot(c, y) / T) * T, w = dot(c, d), DEEP = 200
+      const c = [at[0] - R[2] * AHEAD, at[1] - R[6] * 10, at[2] - R[10] * AHEAD], dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2], T = (2 * HALF) / SHADE, u = Math.round(dot(c, x) / T) * T, v = Math.round(dot(c, y) / T) * T, w = dot(c, d), DEEP = 200
       const M = new Float32Array([x[0] / HALF, y[0] / HALF, -d[0] / (2 * DEEP), 0, x[1] / HALF, y[1] / HALF, -d[1] / (2 * DEEP), 0, x[2] / HALF, y[2] / HALF, -d[2] / (2 * DEEP), 0, -u / HALF, -v / HALF, w / (2 * DEEP) + 0.5, 1])
       const sunCam = cam.slice(); sunCam.set(M, 0); device.queue.writeBuffer(sunBuf, 0, sunCam)
       device.queue.writeBuffer(lampBuf, 137 * 16, M); device.queue.writeBuffer(lampBuf, 136 * 16 + 8, new Float32Array([shading ? 1 : 0]))
@@ -1330,12 +1345,15 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
 
     const encd = device.createCommandEncoder()
     passes?.run(encd, bind0)
-    if (shadows && shading) {
+    if (retake && shading) {
+      let left = phone ? 60000 : Infinity // triangles a phone's shadows may be made of, its people's first
+      const people = parts.get('avatar'), casts = phone ? [...opaque].sort((a, b) => (b[0] === people) - (a[0] === people) || a[1].count * a[3] - b[1].count * b[3]) : opaque
       const sp = encd.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: shadeTex.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 } })
       sp.setBindGroup(0, bindSun)
-      for (const it of opaque) {
-        const [part, m, first, n, places] = it
-        if (!part.shade) continue
+      for (const it of casts) {
+        const [part, m0, first, n, places] = it, m = m0.light || m0
+        if (!part.shade || (phone && part === landPart) || (left -= (m.count * n) / 3) < 0) continue
+        m.used = frameNo
         sp.setPipeline(part.shade); sp.setBindGroup(1, part.group1); sp.setVertexBuffer(0, m.buf || zeroBuf)
         if (places) { sp.setVertexBuffer(1, instBuf, first * 8, n * 8); sp.setVertexBuffer(2, places); sp.draw(m.count, n); continue }
         sp.setVertexBuffer(1, instBuf)
@@ -1390,7 +1408,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const kept = () => [...meshes].map(([k, m]) => [k.slice(0, 300), m ? m.count : 0])
   const solidBytes = () => { let n = 0; for (const a of solidTris.values()) n += a?.byteLength || 0; return n }
   // (while the cover is up: everyone there is made at once, one a picture; made: none is left to make)
-  return { set hurry(v) { hurry = v }, get made() { return makers ? !missing : !unmade }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
+  return { set costly(v) { costly = v }, set hurry(v) { hurry = v }, get made() { return makers ? !missing : !unmade }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
 }
 
 function num(v) { return typeof v === 'number' ? v : typeof v === 'boolean' ? +v : Number(v) || 0 }
