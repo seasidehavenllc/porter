@@ -83,6 +83,7 @@ export const world = {
   byProp: new Map(), // property -> Set of things
   defs: new Map(), // property -> { schema, starts, local, module }
   version: 1,
+  moved: new Set(), // bare things placed, moved or unplaced since the solids last looked
   cursors: new Map(), // changed() call site -> version it last saw
   ended: new Map(), // property -> things whose property ended this step
   endedNext: new Map(),
@@ -133,7 +134,10 @@ function propValue(name, value, thing) {
   return watch(obj, thing, name)
 }
 
-function makeToucher(thing, name) { return { touch() { thing.__v[name] = ++world.version } } }
+// every write to a thing's property is told here: when it was, and, of what places it, that it may have moved
+const PLACES = new Set(['at', 'size', 'rotation', 'passable', 'physics/body', 'motion/move', 'ends'])
+export function noted(raw, name) { raw.__v[name] = raw.__last = ++world.version; if (PLACES.has(name)) world.moved.add(raw) }
+function makeToucher(thing, name) { return PLACES.has(name) ? { touch() { noted(thing, name) } } : { touch() { thing.__v[name] = thing.__last = ++world.version } } }
 
 // A property object reports writes, so changed() can see them.
 function watch(obj, thing, name) {
@@ -144,7 +148,7 @@ function watch(obj, thing, name) {
       const def = world.defs.get(name)
       const type = def?.schema && typeof def.schema === 'object' ? def.schema[k] : undefined
       o[k] = type ? coerce(type, v) : v
-      thing.__v[name] = ++world.version
+      noted(thing, name)
       return true
     },
   })
@@ -159,7 +163,7 @@ const PLAIN = new Set(['style', 'class', 'text', 'children', 'press', 'scroll', 
 // Properties the library gives, drawn and moved by the porter whether or not the game has a file for them.
 const LIBRARY = new Set(['avatar', 'motion'])
 
-const RESERVED = new Set(['__v', '__props', '__id', '__alive', '__shape', '__name', 'then', 'toJSON'])
+const RESERVED = new Set(['__v', '__props', '__id', '__alive', '__shape', '__last', '__name', 'then', 'toJSON'])
 
 // Every folder any property has been under ("physics" of "physics/body"): a read of t.name looks for a
 // folder only when name is one, so the common read costs no scan of the thing's properties.
@@ -192,6 +196,7 @@ function folderView(o, prefix) {
 export class Thing {
   constructor() {
     this.__v = {} // property -> version of its last write
+    this.__last = 0 // and of the last of them all
     this.__props = new Set()
     this.__id = world.nextId++
     this.__alive = true
@@ -237,14 +242,14 @@ function setProp(t, name, value) {
   } else if (had && value && typeof value === 'object' && !Array.isArray(value) && typeof world.defs.get(name)?.schema === 'object') {
     raw[name] = propValue(name, { ...plain(raw[name]), ...value }, t)
   } else raw[name] = propValue(name, value, t)
-  raw.__v[name] = ++world.version
+  noted(raw, name)
   if (!had) {
     for (const extra of IMPLIED[name] || []) if (!raw.__props.has(extra)) setProp(t, extra, {})
     raw.__props.add(name)
     if (name.includes('/')) { const parts = name.split('/'); for (let i = 1; i < parts.length; i++) FOLDERS.add(parts.slice(0, i).join('/')) }
     let set = world.byProp.get(name)
     if (!set) world.byProp.set(name, (set = new Set()))
-    set.add(t); members++; raw.__shape++
+    set.add(t); set.turns = (set.turns || 0) + 1; members++; raw.__shape++
   }
 }
 function plain(o) { return o && typeof o === 'object' ? { ...o } : o }
@@ -252,7 +257,9 @@ function plain(o) { return o && typeof o === 'object' ? { ...o } : o }
 function removeProp(raw, name) {
   raw.__props.delete(name); raw.__shape++
   const t = raw.__self
-  world.byProp.get(name)?.delete(t); members++
+  const set = world.byProp.get(name)
+  if (set) { set.delete(t); set.turns = (set.turns || 0) + 1 }
+  members++; raw.__last = ++world.version; if (PLACES.has(name)) world.moved.add(raw)
   let g = world.endedNext.get(name)
   if (!g) world.endedNext.set(name, (g = []))
   g.push(t)
@@ -293,7 +300,7 @@ export function having(...names) { return new Query(names) }
 function* each(...names) {
   // a copy, so things made or ended while the caller loops do not change its loop; kept until a
   // thing gains or loses a property, as most steps read the same sets many times
-  const { list, raws, at } = thoseWith(names), scope = world.scope
+  const { list, raws } = thoseWith(names), scope = world.scope, at = members
   for (let i = 0; i < list.length; i++) {
     const raw = raws[i]
     if (!raw.__alive || (scope && !hasFolder(raw, scope))) continue
@@ -307,16 +314,21 @@ export function thoseWith(names) {
   const key = names.length === 1 ? names[0] : names.join('|')
   let snap = snaps.get(key)
   if (snap && snap.at === members) return snap
+  // (kept too while others' properties come and go: only these names' own count)
+  let turns = 0
+  if (snap) { for (const n of names) turns += world.byProp.get(n)?.turns || 0; if (turns === snap.turns) { snap.at = members; return snap } }
+  turns = 0
   let smallest = null
   for (const n of names) {
     const s = world.byProp.get(n)
     if (!s || !s.size) return NONE
+    turns += s.turns || 0
     if (!smallest || s.size < smallest.size) smallest = s
   }
   if (!smallest) return NONE
   const list = [], raws = []
   for (const t of smallest) { const raw = t.__raw || t; if (names.length === 1 || names.every((n) => raw.__props.has(n))) { list.push(t); raws.push(raw) } }
-  snaps.set(key, (snap = { at: members, list, raws }))
+  snaps.set(key, (snap = { at: members, turns, list, raws }))
   return snap
 }
 
@@ -411,7 +423,7 @@ export function settle() {
 }
 
 export function reset() {
-  world.things.clear(); world.byProp.clear(); world.cursors.clear(); world.ended.clear(); world.endedNext.clear()
+  world.things.clear(); world.byProp.clear(); snaps.clear(); members++; world.moved.clear(); world.cursors.clear(); world.ended.clear(); world.endedNext.clear()
   world.version = 1
   time.now = 0
 }
