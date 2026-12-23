@@ -25,11 +25,9 @@ const canvas = { width: innerWidth, height: innerHeight, safeArea: [0, 0, innerW
 const input = createInputState()
 const boxes = createBoxes(document.getElementById('boxes'))
 const status = document.getElementById('status')
-// The cover stays until there is a whole picture to see: the shaders made, the game's own words up, its surfaces in
-const cover = document.getElementById('cover')
-let coverAt = 0, renderer = null
-const loaded = (part) => { const u = cover?.querySelector('u'); if (u) u.style.width = Math.round(part * 100) + '%' }
-const uncover = () => { if (!coverAt && cover) { coverAt = 1; cover.style.opacity = 0; cover.style.pointerEvents = 'none'; setTimeout(() => cover.remove(), 300); if (renderer) renderer.hurry = false } }
+// No loading screen: the game runs and shows its menu at once, and its world is drawn behind as it comes. (whole: all
+// that stands there is made, and the drawing may take its time over the rest)
+let whole = 0, renderer = null
 const engine = createEngine({
   input, pointer, pointers, canvas,
   beforeStep: () => boxes.beforeStep(),
@@ -49,7 +47,6 @@ const engine = createEngine({
 })
 const platform = attachInput(input, canvasEl, pointer, canvas, pointers)
 
-loaded(0.08)
 // a folder's own yml: [folder, its tools]
 const parts = ymls.filter(([f]) => f.includes('/')).map(([f, t]) => { try { return [f.slice(0, f.lastIndexOf('/')), YAML.parse(t)?.tools] } catch { return [f, null] } }).filter(([, t]) => Array.isArray(t))
 if (models.length) await (await import('../runtime/models.js')).loadModels(models, (e) => console.warn('porter: model ' + e))
@@ -63,7 +60,6 @@ const keep = () => engine.saver?.save()
 addEventListener('pagehide', keep); addEventListener('beforeunload', keep)
 document.addEventListener('visibilitychange', () => { if (document.hidden) keep() })
 engine.settled('server', true)
-loaded(0.3)
 
 // Multiplayer: ?room=<name> joins a room (on ?server=, the build's PORTER_ROOMS, or this page's
 // own host at /rooms when it is served from one). A build made with PORTER_ROOMS joins 'public'
@@ -85,7 +81,6 @@ if (roomName && server) {
 const shown = new Set()
 function renderProblem(m) {
   console.warn('porter render:', m)
-  uncover()
   if (shown.size >= 4 || shown.has(m)) return
   shown.add(m)
   let el = document.getElementById('render-problem')
@@ -96,10 +91,12 @@ function renderProblem(m) {
   }
   el.textContent += (el.textContent ? '\n' : `3D view problem (secure ${globalThis.isSecureContext}, gpu ${!!navigator.gpu}, ${location.protocol}):\n`) + m
 }
+async function picture() {
 const libs = (await Promise.all((library || []).map(([n, load]) => load().then((m) => [n, m], () => null)))).filter(Boolean)
 window.__porter.stage = 'the picture'
 const apart = peopleHere ? await peopleApart(data) : null
-try { renderer = await createRenderer(canvasEl, { apart, mods: new Map([...[...(engine.libProps || [])].filter(([, m]) => m.shader), ...engine.mods]), libs, data, imported, emits, onError: renderProblem, onProgress: (p) => loaded(0.3 + p * 0.65) }); renderer.hurry = true; engine.settled('gpu') } catch (e) { renderProblem('could not start: ' + e.message) }
+try { renderer = await createRenderer(canvasEl, { apart, mods: new Map([...[...(engine.libProps || [])].filter(([, m]) => m.shader), ...engine.mods]), libs, data, imported, emits, onError: renderProblem }); renderer.hurry = true; engine.settled('gpu') } catch (e) { renderProblem('could not start: ' + e.message) }
+}
 
 // Fixed 60 steps a second; boxes and input every frame.
 const DT = 1 / 60
@@ -173,11 +170,12 @@ function frame(now) {
   lap('game')
   engine.frame(now / 1000, frameDt) // games move the camera (and some, their player) by the picture's own time
   lap('frame')
+  if (renderer && pointer.touch) renderer.idle = menuUp()
   try { renderer?.frame(engine.me) } catch (e) { renderProblem('stopped: ' + e.message); renderer = null }
   lap('draw')
   boxes.draw()
   lap('boxes')
-  if (!coverAt) { const up = now - (upAt ||= now); if (++pictures > 2 && ((begun() && (up > 12000 || !renderer || (renderer.stats.ready && renderer.made))) || (up > 2500 && !begun()))) uncover() }
+  if (!whole && renderer) { const up = now - (upAt ||= now); if (++pictures > 2 && (up > 12000 || (renderer.stats.ready && renderer.made))) { whole = now; renderer.hurry = false } }
   stickRing()
   platform.endFrame()
   told()
@@ -221,4 +219,5 @@ function stickRing() {
   knobEl.style.transform = `translate(calc(-50% + ${kx}px), calc(-50% + ${ky}px))`
 }
 requestAnimationFrame(frame)
+picture()
 window.__porter = { ...(window.__porter || {}), engine, boxes, having, bonesOf, rigOf, BI, time, spawn, poseOf, clipsOf, get renderer() { return renderer } }

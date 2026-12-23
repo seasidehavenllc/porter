@@ -5,7 +5,7 @@ import { descriptions } from '../runtime/lib/avatar/person.js'
 import { cornered, ownArt, makePerson } from '../runtime/web/render/people.js'
 
 let ready = null
-const begin = async (data) => { descriptions(data); const art = await load(); if (!cornered(art)) throw new Error('the art is not one made here'); return ownArt(art) }
+const begin = async (data) => { descriptions(data); const art = await load(); if (!cornered(art)) throw new Error('the art is not one made here'); return ownArt(art, await import('lib/avatar/person').catch(() => null)) }
 onmessage = async ({ data: { id, data, thing, pk } }) => {
   if (data) { ready = begin(data); ready.then(() => postMessage({ id }), (e) => postMessage({ id, error: String(e?.message || e) })); return }
   try {

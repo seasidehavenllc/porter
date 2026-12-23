@@ -3,7 +3,7 @@
 //   physics/body: { shape: box | capsule | sphere | mesh, fixed, kinematic, upright, layer, mask }
 //   a body's size is its thing's size; its pose is the thing's at and rotation (euler YXZ).
 import RAPIER_MOD from '@dimforge/rapier3d-compat'
-import { having, world as W } from './things.js'
+import { having, thoseWith, world as W } from './things.js'
 import { useLand, N as CELLS } from './land.js'
 
 const RAPIER = RAPIER_MOD.default || RAPIER_MOD
@@ -230,8 +230,9 @@ function syncSolids() {
   if (solidFrame === frame || !solidKinds.length) return
   solidFrame = frame
   const seen = new Set()
-  for (const [name, keyOf] of solidKinds) for (const t of having(name, 'at')) {
-    const raw = t.__raw || t
+  for (const [name, keyOf] of solidKinds) { const { list, raws } = thoseWith([name, 'at']); for (let i = 0; i < raws.length; i++) {
+    const raw = raws[i], t = list[i]
+    if (!raw.__alive) continue
     if (seen.has(raw)) continue
     seen.add(raw)
     let rec = solids.get(raw)
@@ -263,7 +264,7 @@ function syncSolids() {
     } else if (moved) { rec.collider.setTranslation({ x: a.x, y: a.y, z: a.z }); rec.collider.setRotation(quatYXZ(r.x, r.y, r.z)) }
     rec.va = v.at || 0; rec.vs = v.size || 0; rec.vr = v.rotation || 0; rec.vp = v.passable || 0
     rec.seen = frame
-  }
+  } }
   for (const [raw, rec] of solids) if (rec.seen !== frame || !raw.__alive) dropSolid(raw, rec)
 }
 

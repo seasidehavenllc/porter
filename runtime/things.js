@@ -159,7 +159,7 @@ const PLAIN = new Set(['style', 'class', 'text', 'children', 'press', 'scroll', 
 // Properties the library gives, drawn and moved by the porter whether or not the game has a file for them.
 const LIBRARY = new Set(['avatar', 'motion'])
 
-const RESERVED = new Set(['__v', '__props', '__id', '__alive', '__name', 'then', 'toJSON'])
+const RESERVED = new Set(['__v', '__props', '__id', '__alive', '__shape', '__name', 'then', 'toJSON'])
 
 // Every folder any property has been under ("physics" of "physics/body"): a read of t.name looks for a
 // folder only when name is one, so the common read costs no scan of the thing's properties.
@@ -195,6 +195,7 @@ export class Thing {
     this.__props = new Set()
     this.__id = world.nextId++
     this.__alive = true
+    this.__shape = 0 // counts the properties it has gained and lost
   }
 }
 
@@ -202,6 +203,7 @@ export class Thing {
 function thingProxy(t) {
   return new Proxy(t, {
     get(o, k) {
+      if (o.__alive && !FOLDERS.has(k)) return o[k] // (nearly every read there is)
       if (typeof k === 'string' && !RESERVED.has(k) && !o.__alive && (o.__props.has(k) || world.defs.has(k) || BUILTIN[k])) return undefined
       // A folder's properties read as t.folder.name as well as t['folder/name'].
       if (typeof k === 'string' && FOLDERS.has(k) && o.__alive && hasFolder(o, k)) return folderView(o, k)
@@ -242,13 +244,13 @@ function setProp(t, name, value) {
     if (name.includes('/')) { const parts = name.split('/'); for (let i = 1; i < parts.length; i++) FOLDERS.add(parts.slice(0, i).join('/')) }
     let set = world.byProp.get(name)
     if (!set) world.byProp.set(name, (set = new Set()))
-    set.add(t); members++
+    set.add(t); members++; raw.__shape++
   }
 }
 function plain(o) { return o && typeof o === 'object' ? { ...o } : o }
 
 function removeProp(raw, name) {
-  raw.__props.delete(name)
+  raw.__props.delete(name); raw.__shape++
   const t = raw.__self
   world.byProp.get(name)?.delete(t); members++
   let g = world.endedNext.get(name)
@@ -289,22 +291,34 @@ export class Query {
 export function having(...names) { return new Query(names) }
 
 function* each(...names) {
+  // a copy, so things made or ended while the caller loops do not change its loop; kept until a
+  // thing gains or loses a property, as most steps read the same sets many times
+  const { list, raws, at } = thoseWith(names), scope = world.scope
+  for (let i = 0; i < list.length; i++) {
+    const raw = raws[i]
+    if (!raw.__alive || (scope && !hasFolder(raw, scope))) continue
+    if (at === members || names.every((n) => raw.__props.has(n))) yield list[i]
+  }
+}
+let members = 0
+const snaps = new Map(), NONE = { at: -1, list: [], raws: [] }
+// the things with all of these properties, and each one bare, as they stand until a property comes or goes
+export function thoseWith(names) {
+  const key = names.length === 1 ? names[0] : names.join('|')
+  let snap = snaps.get(key)
+  if (snap && snap.at === members) return snap
   let smallest = null
   for (const n of names) {
     const s = world.byProp.get(n)
-    if (!s || !s.size) return
+    if (!s || !s.size) return NONE
     if (!smallest || s.size < smallest.size) smallest = s
   }
-  if (!smallest) return
-  // a copy, so things made or ended while the caller loops do not change its loop; kept until a
-  // thing gains or loses a property, as most steps read the same sets many times
-  let snap = snaps.get(smallest)
-  if (!snap || snap.at !== members) snaps.set(smallest, (snap = { at: members, list: [...smallest] }))
-  const list = snap.list, one = names.length === 1, scope = world.scope
-  for (let i = 0; i < list.length; i++) { const t = list[i]; if (scope && !hasFolder(t.__raw, scope)) continue; if (t.__alive && (one || names.every((n) => t.__raw.__props.has(n)))) yield t }
+  if (!smallest) return NONE
+  const list = [], raws = []
+  for (const t of smallest) { const raw = t.__raw || t; if (names.length === 1 || names.every((n) => raw.__props.has(n))) { list.push(t); raws.push(raw) } }
+  snaps.set(key, (snap = { at: members, list, raws }))
+  return snap
 }
-let members = 0
-const snaps = new WeakMap()
 
 export function* changed(...names) {
   // changed(n, a, ...): once each time a number of a's crosses a multiple of n (0: at any change)

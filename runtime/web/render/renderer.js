@@ -22,7 +22,7 @@ import { finishes } from '../../finishes.js'
 import { RIGS, rigOfThing, rig } from '../../rigs.js'
 import { makePasses } from './passes.js'
 import { mendLine, restOf } from './mend.js'
-import { withShadows, sunReachOf, PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix, fixLogicMix, renameReserved, unreserved, OWN_FUNCTIONS } from './wgsl.js'
+import { withShadows, tall, sunReachOf, PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix, fixLogicMix, renameReserved, unreserved, OWN_FUNCTIONS } from './wgsl.js'
 
 // the land: world-space cubes, each wearing the surface its voxel() names, else the land's dye
 const LAND_SHADER = `
@@ -191,7 +191,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     const sch = def.schema
     const want = (id) => allIds.has(id)
     if (typeof sch === 'string') {
-      if (want(base)) { const o = slotSize++; writersFor(name).push([o, (t) => num(t[name])]); accessors.push(`fn ${base}(k: Thing) -> f32 { return F_(k, ${o}u); }`) }
+      if (want(base)) { const o = slotSize++; writersFor(name).push([o, (t) => num(t[name]), true]); accessors.push(`fn ${base}(k: Thing) -> f32 { return F_(k, ${o}u); }`) }
       continue
     }
     if (!sch || typeof sch !== 'object') continue
@@ -224,8 +224,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       } else if (want(id)) {
         const o = slotSize++
         if (type === 'thing') { writersFor(name).push([o, (t) => { const r = t[name]?.[f]; const s = r ? slotOf.get(r.__raw || r) : undefined; return s === undefined ? -1 : s /* none: -1, never thing 0 */ }]); accessors.push(`fn ${id}(k: Thing) -> Thing { return T_(F_(k, ${o}u)); }`) }
-        else if (type === 'time') { writersFor(name).push([o, (t) => num(t[name]?.[f]) % 3600]); accessors.push(`fn ${id}(k: Thing) -> f32 { return F_(k, ${o}u); }`) }
-        else { writersFor(name).push([o, (t) => num(t[name]?.[f])]); accessors.push(`fn ${id}(k: Thing) -> f32 { return F_(k, ${o}u); }`) }
+        else if (type === 'time') { writersFor(name).push([o, (t) => num(t[name]?.[f]) % 3600, true]); accessors.push(`fn ${id}(k: Thing) -> f32 { return F_(k, ${o}u); }`) }
+        else { writersFor(name).push([o, (t) => num(t[name]?.[f]), true]); accessors.push(`fn ${id}(k: Thing) -> f32 { return F_(k, ${o}u); }`) }
       }
     }
   }
@@ -384,7 +384,9 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   // people: things with avatar, drawn by the game's avatar/art if it has one, else lib/avatar's own
   const gameArt = mods.get('avatar/art')
   bodyOfArt(null)
-  const avatarArt = gameArt && cornered(gameArt) ? ownArt(gameArt) : gameArt || voxelLib
+  const person = gameArt && cornered(gameArt) ? await import('lib/avatar/person').catch(() => null) : null
+  tall(typeof person?.bodyOf === 'function' ? person.TALL : 0)
+  const avatarArt = gameArt && cornered(gameArt) ? ownArt(gameArt, person) : gameArt || voxelLib
   if (world.defs.has('avatar') || true) drawn.push(['avatar', avatarArt])
   // a file with a mesh and no schema, that no other file takes for its own use, is drawn once, where it lies
   const solo = new Set()
@@ -629,7 +631,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     if (!eyeAt || n === EMIT || solo.has(n) || !('schema' in m || m.of) || /\bfn\s+overlay\s*\(/.test(srcOf(m)) || about(n, m, eyeAt[0], eyeAt)) return false
     later.set(n, m); return true
   }
-  let laterBusy = false, laterAt = 0, laterTurn = 0, pressing = 0
+  let idle = true, laterBusy = false, laterAt = 0, laterTurn = 0, pressing = 0
   function makeLater(space, at, held) {
     if (!later.size && !shadeWanted.size) return
     // (what has come near is asked after by turns, a few files a picture)
@@ -641,9 +643,9 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     const now = performance.now()
     let work = null
     if (next) { const m = later.get(next); later.delete(next); work = prepare(next, m) }
-    else if (held) return
-    else if (now - laterAt > 120 && shadeWanted.size) { const p = shadeWanted.values().next().value, make = p.shadeLater; shadeWanted.delete(p); p.shadeLater = null; work = make().then((q) => { p.shade = q }) }
-    else if (now - laterAt > 1500 && names.length) { const n = names[0], m = later.get(n); later.delete(n); work = prepare(n, m) }
+    else if (held || !idle) return // (while someone plays, nothing is made but what is near: each one made is a halt in the picture)
+    else if (now - laterAt > 60 && names.length) { const n = names[0], m = later.get(n); later.delete(n); work = prepare(n, m) }
+    else if (now - laterAt > 60 && shadeWanted.size) { const p = shadeWanted.values().next().value, make = p.shadeLater; shadeWanted.delete(p); p.shadeLater = null; work = make().then((q) => { p.shade = q }) }
     if (!work) return
     laterBusy = true
     work.catch((e) => report('later', String(e?.message || e).slice(0, 200))).finally(() => { laterBusy = false; laterAt = performance.now() })
@@ -1018,32 +1020,70 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       d[o + 7] = e[0]; d[o + 8] = e[1]; d[o + 9] = e[2]
     }
   }
-  let emptyRow = null
+  // Each thing keeps its row for as long as it lives, and only rows that differ from what the graphics card
+  // holds are sent. A field whose every write the engine sees (a number, a yes or no) is read again only once
+  // its property was written; what a game may write into unseen (a list, a vector in a property) is read each time.
+  let emptyRow = null, slotCount = 0, slotEnd = 0, stale = new Uint8Array(0), seenAt = new Float64Array(0), shapeAt = new Float64Array(0), boneSent = new Float32Array(0)
+  const freeSlots = [], round = Math.fround
+  const roomFor = (n) => {
+    if (n <= stale.length) return
+    const m = Math.max(64, n * 1.5 | 0), grown = (C, was, len = m) => { const g = new C(len); g.set(was); return g }
+    slotData = grown(Float32Array, slotData, m * slotSize); stale = grown(Uint8Array, stale); seenAt = grown(Float64Array, seenAt); shapeAt = grown(Float64Array, shapeAt); boneSent = grown(Float32Array, boneSent)
+  }
   function fillThings() {
     worn = []
-    slotOf.clear()
-    let i = 0
-    for (const t of world.things) slotOf.set(t.__raw || t, i++)
-    const need = Math.max(4, i) * slotSize
-    if (slotData.length < need) slotData = new Float32Array(need * 1.5 | 0)
-    i = 0
     if (emptyRow?.length !== slotSize) { emptyRow = new Float32Array(slotSize); for (const list of writersOf.values()) for (const [off, f] of list) { try { emptyRow[off] = f({}) } catch {} } }
-    for (const thing of world.things) {
-      const o = i++ * slotSize, d = slotData, t = thing.__raw || thing
-      d.set(emptyRow, o)
-      const a = t.at, s = t.size, r = t.rotation, c = t.color, v = t.velocity
-      if (a && typeof a[0] === 'object' && a[0]) { worn.push([thing, o, a[0]]); d[o] = spaceOf(thing); d[o + 1] = d[o + 2] = d[o + 3] = 0 }
-      else if (a) { d[o] = a[0]; d[o + 1] = a[1]; d[o + 2] = a[2]; d[o + 3] = a[3] } else { d[o] = d[o + 1] = d[o + 2] = d[o + 3] = 0 }
-      d[o + 4] = s ? s[0] : 1; d[o + 5] = s ? s[1] : 1; d[o + 6] = s ? s[2] : 1
-      d[o + 7] = r ? r[0] : 0; d[o + 8] = r ? r[1] : 0; d[o + 9] = r ? r[2] : 0
-      if (c) { d[o + 10] = c[0]; d[o + 11] = c[1]; d[o + 12] = c[2]; const rgb = oklch(c[0], c[1], c[2]); d[o + 13] = rgb[0]; d[o + 14] = rgb[1]; d[o + 15] = rgb[2] } else { d[o + 10] = 0.8; d[o + 11] = 0; d[o + 12] = 0; d[o + 13] = d[o + 14] = d[o + 15] = 0.6 }
-      d[o + 16] = playerNum(t.player)
-      d[o + 17] = v ? v[0] : 0; d[o + 18] = v ? v[1] : 0; d[o + 19] = v ? v[2] : 0; d[o + 20] = -1
-      for (const p of t.__props) { const list = writersOf.get(p); if (list) for (let q = 0; q < list.length; q++) { const w = list[q]; try { d[o + w[0]] = w[1](t) } catch { d[o + w[0]] = 0 } } }
+    if (slotOf.size > world.things.size) dropGone()
+    for (const thing of world.things) { // (rows first: a field may name a thing further on)
+      const t = thing.__raw || thing
+      if (!slotOf.has(t)) { const i = freeSlots.length ? freeSlots.pop() : slotEnd++; roomFor(slotEnd); slotOf.set(t, i); shapeAt[i] = -1 }
     }
-    slotCount = need
+    if (slotOf.size > world.things.size) dropGone()
+    const d = slotData, now = world.version
+    let off = 0
+    const put = (k, v) => { v = round(v); if (d[k] !== v) { d[k] = v; off = 1 } }
+    for (const thing of world.things) {
+      const t = thing.__raw || thing, i = slotOf.get(t), o = i * slotSize
+      const fresh = shapeAt[i] !== t.__shape, since = seenAt[i]
+      if (fresh) { d.set(emptyRow, o); shapeAt[i] = t.__shape; stale[i] = 1 }
+      seenAt[i] = now
+      off = stale[i]
+      const a = t.at, s = t.size, r = t.rotation, c = t.color, v = t.velocity
+      if (a && typeof a[0] === 'object' && a[0]) { worn.push([thing, o, a[0]]); d[o] = spaceOf(thing); d[o + 1] = d[o + 2] = d[o + 3] = 0; off = 1 }
+      else if (a) { put(o, a[0]); put(o + 1, a[1]); put(o + 2, a[2]); put(o + 3, a[3]) } else { put(o, 0); put(o + 1, 0); put(o + 2, 0); put(o + 3, 0) }
+      if (s) { put(o + 4, s[0]); put(o + 5, s[1]); put(o + 6, s[2]) } else { put(o + 4, 1); put(o + 5, 1); put(o + 6, 1) }
+      if (r) { put(o + 7, r[0]); put(o + 8, r[1]); put(o + 9, r[2]) } else { put(o + 7, 0); put(o + 8, 0); put(o + 9, 0) }
+      if (!c) { if (fresh) { d[o + 10] = 0.8; d[o + 11] = d[o + 12] = 0; d[o + 13] = d[o + 14] = d[o + 15] = 0.6 } }
+      else if (fresh || d[o + 10] !== round(c[0]) || d[o + 11] !== round(c[1]) || d[o + 12] !== round(c[2])) { d[o + 10] = c[0]; d[o + 11] = c[1]; d[o + 12] = c[2]; const rgb = oklch(c[0], c[1], c[2]); d[o + 13] = rgb[0]; d[o + 14] = rgb[1]; d[o + 15] = rgb[2]; off = 1 }
+      put(o + 16, playerNum(t.player))
+      if (v) { put(o + 17, v[0]); put(o + 18, v[1]); put(o + 19, v[2]) } else if (fresh) d[o + 17] = d[o + 18] = d[o + 19] = 0
+      d[o + 20] = -1 // (its bones, where it has any, are put in after: what was sent of them is in boneSent)
+      for (const p of t.__props) {
+        const list = writersOf.get(p)
+        if (!list) continue
+        const written = fresh || !((t.__v[p] ?? Infinity) <= since)
+        for (let q = 0; q < list.length; q++) { const w = list[q]; if (!written && w[2]) continue; let x = 0; try { x = w[1](t) } catch {} put(o + w[0], x) }
+      }
+      stale[i] = off
+    }
+    slotCount = Math.max(4, slotEnd) * slotSize; roomFor(4)
   }
-  let slotCount = 0
+  function dropGone() { for (const [t, i] of slotOf) if (!t.__alive || !world.things.has(t.__self)) { slotOf.delete(t); freeSlots.push(i); shapeAt[i] = -1 } }
+  function sendThings(all) {
+    let from = -1, last = -1, sent = 0
+    const send = () => { const o = from * slotSize, n = (last - from + 1) * slotSize; device.queue.writeBuffer(thingBuf, o * 4, slotData, o, n); sent += n * 4 }
+    if (all) { from = 0; last = slotCount / slotSize - 1; send(); for (let i = 0; i < slotEnd; i++) { stale[i] = 0; boneSent[i] = slotData[i * slotSize + 20] } stats.sent = sent; return }
+    for (let i = 0; i < slotEnd; i++) {
+      const bone = slotData[i * slotSize + 20]
+      if (!stale[i] && bone === boneSent[i]) continue
+      stale[i] = 0; boneSent[i] = bone
+      if (from >= 0 && i - last > 12) { send(); from = -1 } // (a few rows sent for nothing cost less than one more sending)
+      if (from < 0) from = i
+      last = i
+    }
+    if (from >= 0) send()
+    stats.sent = sent
+  }
   let boneData = new Float32Array(BONE_FLOATS * 16), boneN = 0
   function uploadThings() {
     const bytes = Math.max(16, slotCount * 4 + queryData.length * 4)
@@ -1052,7 +1092,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     const bb = Math.max(16, boneN * 4)
     if (boneBuf.size < bb) { boneBuf.destroy(); boneBuf = device.createBuffer({ size: Math.ceil(bb * 1.5 / 16) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); rebind = true }
     if (rebind) makeBind0()
-    device.queue.writeBuffer(thingBuf, 0, slotData, 0, slotCount)
+    sendThings(rebind)
     if (queries.length) {
       const L = queryData.length
       queries.forEach(([, q], qi) => {
@@ -1462,12 +1502,16 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     Object.assign(stats, { glass: [glass.size, onGlass.length], land: land3 ? [land3.count, land3.waiting] : 0, things, meshes: meshes.size, draws: opaque.length + blended.length, space, parts: [...parts.values()].filter(Boolean).length, fallbacks: [...parts.values()].filter((p) => p?.fallback).length, problems: problems.length, stubbed: [...stubbed] })
   }
   const zeroBuf = device.createBuffer({ size: 256, usage: GPUBufferUsage.VERTEX })
-  await Promise.all([ready, landReady, scatterReady, fsReady])
+  // (a phone draws as soon as there is ground and sky, and each thing from when it is made)
+  let allIn = false
+  const rest = Promise.all([ready, scatterReady]).then(() => { allIn = true })
+  rest.catch((e) => { allIn = true; report('making', String(e?.message || e).slice(0, 200)) })
+  await Promise.all([landReady, fsReady, ...(phone && !serial ? [] : [rest])])
   // (for looking into: what meshes are kept, by key, and how many corners each)
   const kept = () => [...meshes].map(([k, m]) => [k.slice(0, 300), m ? m.count : 0])
   const solidBytes = () => { let n = 0; for (const a of solidTris.values()) n += a?.byteLength || 0; return n }
   // (while the cover is up: everyone there is made at once, one a picture; made: none is left to make)
-  return { set costly(v) { costly = v }, set hurry(v) { hurry = v }, get made() { return !pressing && (makers ? !missing : !unmade) }, get later() { return [later.size, shadeWanted.size, laterBusy, pressing, frameNo] }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
+  return { set costly(v) { costly = v }, set idle(v) { idle = v }, set hurry(v) { hurry = v }, get made() { return allIn && !pressing && (makers ? !missing : !unmade) }, get later() { return [later.size, shadeWanted.size, laterBusy, pressing, frameNo] }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
 }
 
 function num(v) { return typeof v === 'number' ? v : typeof v === 'boolean' ? +v : Number(v) || 0 }

@@ -60,7 +60,8 @@ export function joints(g, k = 1) {
 const rigs = new Map(), last = new WeakMap()
 // a game's own art whose people are made in its own proportions (its body(), times each person's):
 // their skeleton is made in them too, and from what they are drawn as, players included
-let artBody = null
+// (where the game carries its own copy of the file that says where a body's joints are, they are those: `gamePerson`)
+let artBody = null, gamePerson = null
 export const ownArt = () => !!artBody
 // a person named by the place of their description in the game (people/vlad.json): its text, from the game's data
 let described = {}
@@ -77,7 +78,16 @@ export function wornBy(person, wears) {
   P.wear = [...(Array.isArray(P.wear) ? P.wear : []).filter((w) => !kinds.has(w?.kind)), ...over]
   return JSON.stringify(P)
 }
-export function bodyOfArt(numbers) { artBody = numbers && typeof numbers === 'object' ? numbers : null; rigs.clear() }
+export function bodyOfArt(numbers, person) { artBody = numbers && typeof numbers === 'object' ? numbers : null; gamePerson = typeof person?.bodyOf === 'function' && typeof person.read === 'function' && person.TALL > 0 ? person : null; rigs.clear() }
+// The joints a game's own file gives its person: theirs stand facing +z in a box TALL high, the porter's face -z in one of 1.8 m
+function jointsOfGame(text, k) {
+  try {
+    const J = gamePerson.bodyOf(gamePerson.read(text || '{}', artBody), artBody).J, s = (TALL / gamePerson.TALL) * k
+    if (BONES.some((n, i) => (gamePerson.BONES || BONES)[i] !== n) || !(J?.length >= BONES.length)) return null
+    const out = BONES.map((_, i) => [-J[i][0] * s, J[i][1] * s, -J[i][2] * s])
+    return out.every((p) => p.every(Number.isFinite)) ? out : null
+  } catch { return null }
+}
 export function rigOf(t) {
   const av = t.avatar || {}, raw = t.__raw || t, seen = last.get(raw), sy = t.size ? t.size[1] : 1.8
   if (seen && seen.p === av.person && seen.d === av.drawn && seen.y === sy && seen.pl === t.player) return seen.r
@@ -91,7 +101,7 @@ export function rigOf(t) {
     if (!own) try { body = (typeof text === 'string' ? JSON.parse(text || '{}') : text)?.body || {} } catch { body = {} }
     if (!own && artBody) { const b = { ...body }; for (const [n, v] of Object.entries(artBody)) if (Number(v) > 0) b[n] = Number(v) * (Number(body[n]) > 0 ? Number(body[n]) : 1); body = b }
     if (rigs.size > 256) rigs.clear()
-    { const g = own ? PLAYER : segments(body); rigs.set(key, (r = { J: joints(g, k), box: k })) }
+    { const g = own ? PLAYER : segments(body); rigs.set(key, (r = { J: (!own && artBody && gamePerson && jointsOfGame(text, k)) || joints(g, k), box: k })) }
   }
   last.set(raw, { p: av.person, d: av.drawn, y: sy, pl: t.player, r })
   return r

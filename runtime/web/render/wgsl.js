@@ -96,6 +96,8 @@ ${CAMERA_STRUCT}
 @group(0) @binding(8) var surfOrm_: texture_2d_array<f32>;
 `
 // The sun's own picture of depth, where this device can carry it: two more things every shader is given.
+// how tall the body is that a game's own people are made on, in meters, as its shaders reckon with it
+export function tall(m) { PRELUDE = PRELUDE.replace(/const avatarTall = [\d.]+;/, `const avatarTall = ${m > 0 ? Number(m).toFixed(4) : '1.8'};`) }
 export function withShadows() { if (!PRELUDE.includes('shadowMap_')) PRELUDE += '@group(0) @binding(11) var shadowMap_: texture_depth_2d;\n@group(0) @binding(12) var shadowSampler: sampler_comparison;\n' }
 // size: that picture's own, taps: how many places round one are asked (each is four corners, smoothed)
 // (near: how far before a thing its shadow starts, of 400 m. Little on what lies flat, so a shadow meets the feet that
