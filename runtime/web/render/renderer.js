@@ -581,14 +581,18 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       ...(mod.screen ? {} : { depthStencil: { format: 'depth24plus', depthWriteEnabled: P.depthWriteEnabled ?? !blend, depthCompare: P.depthCompare || 'less' } }),
     }))
     // the same shape told as depth alone, for the sun's picture; what gives light or blends throws none
-    const shade = shadows && !blend && !mod.screen && P.depthCompare !== 'always' && P.depthWriteEnabled !== false && (!P.topology || P.topology === 'triangle-list') ? await pipeOf('sun|' + !!composed.cuts + alike, () => device.createRenderPipelineAsync({
+    const shade = shadows && !blend && !mod.screen && P.depthCompare !== 'always' && P.depthWriteEnabled !== false && (!P.topology || P.topology === 'triangle-list') ? () => pipeOf('sun|' + !!composed.cuts + alike, () => device.createRenderPipelineAsync({
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout0, g1.layout] }),
       vertex: { module, entryPoint: 'vs_', buffers: corners },
       ...(composed.cuts ? { fragment: { module, entryPoint: 'ks_', targets: [] } } : {}),
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 2 },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: phone ? 1 : 2 },
     })).catch((e) => { console.warn(`porter: ${name} throws no shadow: ${String(e?.message || e).slice(0, 400)}`); return null }) : null
-    return { pipeline, shade, group1: g1.group, isStd, layout, floats, pk, vertexCount, blend: !!blend, fallback }
+    // (a phone makes these later, one at a time and only of what it draws: all at once with the rest is more than it may hold)
+    // (its people's are begun at once, and waited for by nothing)
+    const made1 = { pipeline, shade: shade && !phone ? await shade() : null, shadeLater: phone && name !== 'avatar' ? shade : null, group1: g1.group, isStd, layout, floats, pk, vertexCount, blend: !!blend, fallback }
+    if (phone && shade && name === 'avatar') shade().then((q) => { made1.shade = q })
+    return made1
   }
   const OVER = { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } }
   const glass = new Map() // files with an overlay -> what draws it on the screen
@@ -610,8 +614,43 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   // Otherwise a few at a time: fifty pipelines compiled at once can take more memory than a phone's GPU
   // process may have, and losing it blacks out the whole view.
   let preparedN = 0
+  // A phone makes first what stands about the eye, so the game opens soon and with little held; the rest follows by
+  // one at a time while it is played, at once for what comes near.
+  const NEAR_EYE = 140, later = new Map(), about = (n, m, space, at) => {
+    for (const t of having(m.of || n)) {
+      const a = t.at
+      if (!a || typeof a[0] === 'object' || typeof a[1] !== 'number') return true
+      if (a[0] === space && Math.hypot(a[1] - at[1], a[2] - at[2], a[3] - at[3]) < NEAR_EYE) return true
+    }
+    return false
+  }
+  const eyeFirst = phone && !serial ? findCamera(null)?.at : null, eyeAt = eyeFirst && typeof eyeFirst[0] === 'number' && typeof eyeFirst[1] === 'number' ? [...eyeFirst] : null
+  function putOff(n, m) {
+    if (!eyeAt || n === EMIT || solo.has(n) || !('schema' in m || m.of) || /\bfn\s+overlay\s*\(/.test(srcOf(m)) || about(n, m, eyeAt[0], eyeAt)) return false
+    later.set(n, m); return true
+  }
+  let laterBusy = false, laterAt = 0, laterTurn = 0, pressing = 0
+  function makeLater(space, at, held) {
+    if (!later.size && !shadeWanted.size) return
+    // (what has come near is asked after by turns, a few files a picture)
+    const names = [...later.keys()], eye = [space, at[0], at[1], at[2]]
+    let next = null
+    if (held || !laterBusy) for (let i = 0; i < (held ? names.length : Math.min(6, names.length)); i++) { const n = names[laterTurn++ % names.length]; if (about(n, later.get(n), space, eye)) { next = n; break } }
+    pressing = next || (laterBusy && held) ? 1 : 0
+    if (laterBusy) return
+    const now = performance.now()
+    let work = null
+    if (next) { const m = later.get(next); later.delete(next); work = prepare(next, m) }
+    else if (held) return
+    else if (now - laterAt > 120 && shadeWanted.size) { const p = shadeWanted.values().next().value, make = p.shadeLater; shadeWanted.delete(p); p.shadeLater = null; work = make().then((q) => { p.shade = q }) }
+    else if (now - laterAt > 1500 && names.length) { const n = names[0], m = later.get(n); later.delete(n); work = prepare(n, m) }
+    if (!work) return
+    laterBusy = true
+    work.catch((e) => report('later', String(e?.message || e).slice(0, 200))).finally(() => { laterBusy = false; laterAt = performance.now() })
+  }
+  const shadeWanted = new Set()
   const ready = serial ? (async () => { for (const [n, m] of drawn) { console.log('porter render: building ' + n); await prepare(n, m); await device.queue.onSubmittedWorkDone() } })()
-    : (async () => { const queue = drawn.slice(); await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) { const [n, m] = queue.shift(); await prepare(n, m); onProgress(++preparedN / drawn.length) } })) })()
+    : (async () => { const queue = drawn.filter(([n, m]) => !putOff(n, m)); const many = queue.length; await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) { const [n, m] = queue.shift(); await prepare(n, m); onProgress(++preparedN / many) } })) })()
 
   // land, drawn with the lib/mesh material
   const land = mods.get('land/ground')
@@ -1026,9 +1065,27 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     }
     if (boneN) device.queue.writeBuffer(boneBuf, 0, boneData, 0, boneN)
   }
+  // A person who stands a hair over what is under them is drawn standing on it: a game may put its people a few
+  // centimeters up, and the land is itself drawn that much low. One in the air is left there.
+  const settling = new WeakMap(), BONE_COUNT = BONE_FLOATS / 12
+  function settled(t) {
+    const k = t.__raw || t, a = t.at, s = t.size
+    let o = settling.get(k)
+    if (!o) settling.set(k, (o = { due: 0, floor: null }))
+    const foot = a[2] - (s ? s[1] / 2 : 0.9)
+    if (frameNo >= o.due) {
+      o.due = frameNo + 5 + (frameNo % 3)
+      let h = null
+      try { h = raycast([a[0], a[1], foot + 0.25, a[3]], [0, -1, 0], 0.45, (x) => { const q = x?.__raw || x; return q === k || !!q?.avatar }) } catch { /* no physics yet */ }
+      o.floor = h ? h.y - (h.thing ? 0 : 0.02) : null
+    }
+    const over = o.floor == null ? 1 : foot - o.floor
+    return over <= 0 ? 0 : over < 0.08 ? over : over < 0.14 ? 0.08 * (0.14 - over) / 0.06 : 0
+  }
   function addBones(t, who, slot) {
     if (boneN + BONE_FLOATS > boneData.length) { const b = new Float32Array(boneData.length * 2); b.set(boneData); boneData = b }
     bonesOf(t, who, time.now, boneData, boneN)
+    const down = settled(t); if (down) for (let i = 0, y = boneN + 1; i < BONE_COUNT; i++, y += 8) boneData[y] -= down
     slotData[slot * slotSize + 20] = boneN / 4
     boneN += BONE_FLOATS
   }
@@ -1252,6 +1309,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       return px < 1 ? -1 : px > 160 ? 0 : px > 60 ? 1 : px > 20 ? 2 : 3
     }
     builtNow = 0; missing = 0
+    if (phone) makeLater(space, at, hurry)
     if (++frameNo % 120 === 0) letGo()
     for (const [name, mod] of drawn) {
       const part = parts.get(name)
@@ -1352,6 +1410,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       sp.setBindGroup(0, bindSun)
       for (const it of casts) {
         const [part, m0, first, n, places] = it, m = m0.light || m0
+        if (!part.shade && part.shadeLater && part !== landPart) shadeWanted.add(part)
         if (!part.shade || (phone && part === landPart) || (left -= (m.count * n) / 3) < 0) continue
         m.used = frameNo
         sp.setPipeline(part.shade); sp.setBindGroup(1, part.group1); sp.setVertexBuffer(0, m.buf || zeroBuf)
@@ -1408,7 +1467,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const kept = () => [...meshes].map(([k, m]) => [k.slice(0, 300), m ? m.count : 0])
   const solidBytes = () => { let n = 0; for (const a of solidTris.values()) n += a?.byteLength || 0; return n }
   // (while the cover is up: everyone there is made at once, one a picture; made: none is left to make)
-  return { set costly(v) { costly = v }, set hurry(v) { hurry = v }, get made() { return makers ? !missing : !unmade }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
+  return { set costly(v) { costly = v }, set hurry(v) { hurry = v }, get made() { return !pressing && (makers ? !missing : !unmade) }, get later() { return [later.size, shadeWanted.size, laterBusy, pressing, frameNo] }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
 }
 
 function num(v) { return typeof v === 'number' ? v : typeof v === 'boolean' ? +v : Number(v) || 0 }

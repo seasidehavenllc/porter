@@ -98,11 +98,14 @@ ${CAMERA_STRUCT}
 // The sun's own picture of depth, where this device can carry it: two more things every shader is given.
 export function withShadows() { if (!PRELUDE.includes('shadowMap_')) PRELUDE += '@group(0) @binding(11) var shadowMap_: texture_depth_2d;\n@group(0) @binding(12) var shadowSampler: sampler_comparison;\n' }
 // size: that picture's own, taps: how many places round one are asked (each is four corners, smoothed)
-export const sunReachOf = (size, taps) => `fn sunReach(at: vec3f) -> f32 {
+// (near: how far before a thing its shadow starts, of 400 m. Little on what lies flat, so a shadow meets the feet that
+// throw it; more on a body, whose own shape would else speckle it)
+export const sunReachOf = (size, taps) => `fn sunReach(at: vec3f) -> f32 { return sunNear_(at, .0002); }
+fn sunNear_(at: vec3f, near: f32) -> f32 {
   let m = mat4x4f(lamps_[137], lamps_[138], lamps_[139], lamps_[140]); let p = (m * vec4f(at, 1.)).xyz;
   let edge = max(abs(p.x), abs(p.y)); if (lamps_[136].z < .5 || edge > .99 || p.z > 1. || p.z < 0.) { return 1.; }
   let uv = vec2f(p.x * .5 + .5, .5 - p.y * .5); var lit = 0.; let t = 1. / ${size}.;
-  ${taps === 1 ? 'lit = 4. * textureSampleCompareLevel(shadowMap_, shadowSampler, uv, p.z - .0004);' : 'for (var i = 0u; i < 4u; i++) { let o = vec2f(f32(i & 1u) - .5, f32(i >> 1u) - .5) * t * 1.6; lit += textureSampleCompareLevel(shadowMap_, shadowSampler, uv + o, p.z - .0004); }'}
+  ${taps === 1 ? 'lit = 4. * textureSampleCompareLevel(shadowMap_, shadowSampler, uv, p.z - near);' : 'for (var i = 0u; i < 4u; i++) { let o = vec2f(f32(i & 1u) - .5, f32(i >> 1u) - .5) * t * 1.6; lit += textureSampleCompareLevel(shadowMap_, shadowSampler, uv + o, p.z - near); }'}
   return mix(lit * .25, 1., smoothstep(.8, .99, edge));
 }`
 // shared built-in functions, pulled in by name when referenced (SLOT_ and THINGS_ are filled in per frame layout)
@@ -270,8 +273,9 @@ fn blend(a: Surface, b: Surface, t: f32, seam: f32) -> Surface {
 }
 // lib/light, the porter's own: a sun from a light/sun thing, lamps from light/lamp things
 fn sunDirection() -> vec3f { return normalize(camera.sun.xyz); }
-fn sunlight(at: vec3f, normal: vec3f) -> vec3f { return camera.sunColor.rgb * max(dot(normal, sunDirection()), 0.) * sunReach(at + normal * .03); }
+fn sunlight(at: vec3f, normal: vec3f) -> vec3f { return camera.sunColor.rgb * max(dot(normal, sunDirection()), 0.) * sunNear_(at + normal * .03 * (1. - smoothstep(.6, .9, normal.y)), mix(.0004, .00004, smoothstep(.6, .9, normal.y))); }
 fn sunReach(at: vec3f) -> f32 { return 1.; }
+fn sunNear_(at: vec3f, near: f32) -> f32 { return 1.; }
 // how much of a light one way a surface sends back along another: a spot, small where it is smooth
 fn glint(way: vec3f, to: vec3f, rough: f32) -> f32 { let tight = 2. / max(rough * rough, .0005); return pow(max(dot(normalize(way), normalize(to)), 0.), tight) * min(tight * .02 + .1, 4.); }
 // what a surface sends back of the lamps along a way, the narrower the smoother it is

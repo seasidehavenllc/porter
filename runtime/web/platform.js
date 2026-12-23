@@ -149,9 +149,17 @@ export function attachInput(state, canvasEl, pointer, canvas, pointers = [pointe
   const resize = () => {
     turnedAt = -1e9
     canvas.width = innerWidth; canvas.height = innerHeight
+    clearOf()
+  }
+  // What is clear of the notch and the home bar. A phone says it only some time after the page stands, and no event
+  // tells of it, so it is asked again now and then.
+  let clearAt = 0
+  function clearOf() {
+    clearAt = performance.now()
     const cs = getComputedStyle(document.documentElement)
-    const inset = (n) => parseFloat(cs.getPropertyValue('--sa-' + n)) || 0
-    canvas.safeArea = [inset('l'), inset('t'), innerWidth - inset('l') - inset('r'), innerHeight - inset('t') - inset('b')]
+    const [l, t, r, b] = ['l', 't', 'r', 'b'].map((n) => parseFloat(cs.getPropertyValue('--sa-' + n)) || 0)
+    const now = [l, t, innerWidth - l - r, innerHeight - t - b]
+    if (!canvas.safeArea || now.some((x, i) => x !== canvas.safeArea[i])) canvas.safeArea = now
   }
   addEventListener('resize', resize)
   resize()
@@ -159,6 +167,7 @@ export function attachInput(state, canvasEl, pointer, canvas, pointers = [pointe
   return {
     // Each frame: gamepads, as Pad codes and sticks.
     poll() {
+      if (performance.now() - clearAt > 1000) clearOf()
       const pads = navigator.getGamepads?.() || []
       pads.forEach((g, i) => {
         if (!g) return
