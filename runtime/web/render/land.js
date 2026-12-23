@@ -58,6 +58,8 @@ fn fragment(c: VertexOutput) -> Painted_ {
   return { text, shared }
 }
 
+// how much lower a coarse piece lies than it is, by its cell and how much its ground rises
+export const sunk = (cell, rise) => Math.min(cell * 0.06, 0.02 + rise * 0.06)
 export function createLandDrawing({ device, land, sink = 0.02 }) {
   const pieces = new Map() // key -> { m, dirty, used } ; m: null for a piece with no ground's face in it
   const size = (L) => N * land.cell * 2 ** L
@@ -72,7 +74,10 @@ export function createLandDrawing({ device, land, sink = 0.02 }) {
     if (!r) return
     const n = r.at.length / 3, a = new Float32Array(n * STRIDE)
     // a coarser piece lies a little lower, so where it runs under a finer one's edge the finer shows
-    const down = sink + (c.L ? cell * 0.06 : 0)
+    // (by no more than its own ground rises: a flat street sunk by its piece's size would lie far under its curbs)
+    let lo = Infinity, hi = -Infinity
+    for (let i = 0; i < n; i++) { const y = r.at[i * 3 + 1]; if (y < lo) lo = y; if (y > hi) hi = y }
+    const down = sink + (c.L ? sunk(cell, hi - lo) : 0)
     for (let i = 0; i < n; i++) {
       const o = i * STRIDE
       a[o] = r.at[i * 3]; a[o + 1] = r.at[i * 3 + 1] - down; a[o + 2] = r.at[i * 3 + 2]
@@ -103,6 +108,7 @@ export function createLandDrawing({ device, land, sink = 0.02 }) {
     return false
   }
   // draws the piece or its finer ones into out; false if what should stand there is not made yet
+  let seen = Infinity // (past this the game's own air hides all)
   function visit(space, L, x, y, z, eye, sides, fw) {
     const s = size(L), far = Math.hypot(Math.max(x - eye[0], 0, eye[0] - x - s), Math.max(y - eye[1], 0, eye[1] - y - s), Math.max(z - eye[2], 0, eye[2] - z - s))
     const c = piece(space, L, x, y, z, far)
@@ -114,13 +120,13 @@ export function createLandDrawing({ device, land, sink = 0.02 }) {
       if (all) return true
       out.length = from
     }
-    if (c.m && !outside(x, y, z, s, eye, sides, fw)) out.push(c.m)
+    if (c.m && far <= seen && !outside(x, y, z, s, eye, sides, fw)) out.push(c.m)
     return true
   }
   return {
     // the pieces to draw for an eye at a place, those still to make started within the time there is
-    gather(space, eye, sides, fw) {
-      frameNo++
+    gather(space, eye, sides, fw, seenTo = Infinity) {
+      frameNo++; seen = seenTo
       out = []; wanted = []
       const M = size(TOP)
       const x0 = Math.floor(eye[0] / M - 0.5) * M, y0 = Math.floor(eye[1] / M - 0.5) * M, z0 = Math.floor(eye[2] / M - 0.5) * M

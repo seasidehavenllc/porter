@@ -19,7 +19,9 @@ import { rigOf, BI } from '../runtime/lib/avatar/person.js'
 
 document.title = gameName
 const canvasEl = document.getElementById('view')
-const pointer = { x: 0, y: 0, dx: 0, dy: 0, down: false, buttons: 0, touch: false, wheel: 0 }
+// (a phone or tablet is one of touch before it is first touched: a game lays itself out by this)
+const touched = (navigator.maxTouchPoints || 0) > 0 && !!globalThis.matchMedia?.('(hover: none) and (pointer: coarse)').matches
+const pointer = { x: 0, y: 0, dx: 0, dy: 0, down: false, buttons: 0, touch: touched, wheel: 0 }
 const pointers = [pointer] // every finger on the glass, or the mouse
 const canvas = { width: innerWidth, height: innerHeight, safeArea: [0, 0, innerWidth, innerHeight] }
 const input = createInputState()
@@ -136,6 +138,9 @@ function pointAt() {
   pointer.instanceIndex = 0
 }
 let upAt = 0, pictures = 0
+// (the world comes up as one, behind the menu, once what is near stands: not piece by piece. Never long: a slow one is shown as it is)
+let worldUp = false
+canvasEl.style.opacity = 0; canvasEl.style.transition = 'opacity .4s'
 // Where a picture's time goes, written on the glass: three fingers held a second show it and put it away
 let gauge = null, lapAt = 0, laps = {}, gaugeN = 0, gaugeAt = 0, card = 0
 function lap(what) { if (!gauge) return; const t = performance.now(); if (what) laps[what] = (laps[what] || 0) + t - lapAt; lapAt = t }
@@ -175,6 +180,7 @@ function frame(now) {
   lap('draw')
   boxes.draw()
   lap('boxes')
+  if (!worldUp && renderer && (whole || (upAt && now - upAt > 2500))) { worldUp = true; canvasEl.style.opacity = 1 }
   if (!whole && renderer) { const up = now - (upAt ||= now); if (++pictures > 2 && (up > 12000 || (renderer.stats.ready && renderer.made))) { whole = now; renderer.hurry = false } }
   stickRing()
   platform.endFrame()
