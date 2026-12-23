@@ -151,7 +151,7 @@ export function createEngine(platform = {}) {
 
   // Blocks: each key of a .yml is a thing; per: player makes one for this player.
   engine.blocksFrom = (file, text) => {
-    const doc = (typeof text === 'string' ? YAML.parse(text) : text) || {} // (a build has read it already)
+    const doc = YAML.parse(text) || {}
     const folder = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : ''
     for (const [key, props] of Object.entries(doc)) {
       if (folder && key === 'tools' && Array.isArray(props)) continue // the folder's tools, no thing

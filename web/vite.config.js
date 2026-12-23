@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util'
 // The porter's web build. GAME=<folder of a Spawn game> picks the game.
 import { puts } from '../runtime/puts.js'
 import { noBar } from '../runtime/bars.js'
@@ -20,8 +19,6 @@ const slug = path.basename(GAME).replace(/[^\w.-]/g, '_')
 const CACHE = path.resolve(process.env.PORTER_CACHE || path.join(here, '..', '.cache'), slug)
 
 // the game's store files, from `porter assets`: served at ./cdn/ and copied into the build
-// a game's yml as it reads, so a phone need not read it at each start (its text where it holds what json can't say)
-const readYml = (t) => { try { const d = YAML.parse(t); if (d && typeof d === 'object' && isDeepStrictEqual(JSON.parse(JSON.stringify(d)), d)) return d } catch { /* the page says what is wrong with it */ } return t }
 function store() {
   const serve = (req, res, next) => {
     const u = decodeURIComponent((req.url || '').split('?')[0])
@@ -231,7 +228,7 @@ function game() {
         `import 'virtual:porter-wgsl'`,
         `export const gameName = ${JSON.stringify(name)}`,
         `export const worldYml = ${JSON.stringify(fs.readFileSync(path.join(GAME, 'world.yml'), 'utf8'))}`,
-        `export const ymls = ${JSON.stringify(yml.map((f) => [path.relative(GAME, f).replace(/\\/g, '/'), readYml(fs.readFileSync(f, 'utf8'))]))}`,
+        `export const ymls = ${JSON.stringify(yml.map((f) => [path.relative(GAME, f).replace(/\\/g, '/'), fs.readFileSync(f, 'utf8')]))}`,
         `export const config = ${JSON.stringify(worldConfig(cfg))}`,
         `export const keepWorld = ${JSON.stringify(keepsWorld(GAME, js))}`,
         // the porter's own version of each library tool the game lists (one it ejected runs as its own file)

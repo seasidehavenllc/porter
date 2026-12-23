@@ -126,10 +126,7 @@ export function createBoxes(root) {
     return true
   }
 
-  let pass = 0 // (a box is looked at once a picture, though the boxes round it each ask)
   function sync(t, rec) {
-    if (rec.pass === pass) return
-    rec.pass = pass
     const style = String(t.style ?? '')
     if (style !== rec.css) { rec.css = style; rec.styleEl.textContent = compile(rec.id, style) }
     const cls = t.class ? `${rec.id} ${t.class}` : rec.id
@@ -172,17 +169,14 @@ export function createBoxes(root) {
     // Each frame: elements for boxes, in the order they were made.
     draw() {
       const live = new Set()
-      pass++
       for (const name of ['style', 'text']) for (const t of having(name)) if (!live.has(t) && isBox(t)) live.add(t)
-      // (a child with no style of its own is no box by itself: it goes when no box holds it any more)
-      for (const [t, rec] of els) if (!t.__alive || (!live.has(t) && rec.pass !== pass - 1)) { rec.el.remove(); rec.styleEl.remove(); els.delete(t) }
+      for (const [t, rec] of els) if (!live.has(t) || !t.__alive) { rec.el.remove(); rec.styleEl.remove(); els.delete(t) }
       const order = [...live].sort((a, b) => a.__id - b.__id)
       for (const t of order) {
         const rec = els.get(t) || make(t)
         rec.child = false
       }
       for (const t of order) sync(t, els.get(t))
-      for (const [t, rec] of els) if (rec.pass !== pass) { rec.el.remove(); rec.styleEl.remove(); els.delete(t) }
       for (const t of order) { const rec = els.get(t); if (!rec.child && rec.el.parentNode !== root) root.appendChild(rec.el) }
     },
     count: () => els.size,

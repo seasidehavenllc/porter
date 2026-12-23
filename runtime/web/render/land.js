@@ -1,7 +1,6 @@
 // Draws a land of three dimensions (../../land.js): pieces of 16 cells a side, fine near the eye and twice as
 // coarse each step away, made a few a frame, nearest first; a coarse piece stands until all its finer ones are in.
 import { N } from '../../land.js'
-import { small } from './laid.js'
 
 const TOP = 8, NEAR = 1.4 // steps of coarseness; a piece this many of its own sizes away is fine enough
 const STRIDE = 20
@@ -86,22 +85,18 @@ export function createLandDrawing({ device, land, sink = 0.02 }) {
       for (let q = 0; q < 8; q++) a[o + 6 + q] = r.share[i * 8 + q]
       a[o + 14] = 0.92; a[o + 18] = a[o]; a[o + 19] = a[o + 2]
     }
-    const bytes = small(a), buf = device.createBuffer({ size: bytes.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-    device.queue.writeBuffer(buf, 0, bytes)
+    const buf = device.createBuffer({ size: a.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+    device.queue.writeBuffer(buf, 0, a)
     const wide = n > 65535, ix = wide ? new Uint32Array(r.index) : new Uint16Array(r.index.length + (r.index.length & 1))
     if (!wide) ix.set(r.index)
     const index = device.createBuffer({ size: ix.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
     device.queue.writeBuffer(index, 0, ix)
     c.m = { buf, index, indexFormat: wide ? 'uint32' : 'uint16', count: r.index.length }
   }
-  function piece(space, L, x, y, z, d, of, n) {
-    let c = of?.kids?.[n] // (a piece knows its finer ones: finding each by name, each picture, is most of the work)
-    if (!c || c.gone) {
-      const key = space + ',' + L + ',' + x + ',' + y + ',' + z
-      c = pieces.get(key)
-      if (!c) pieces.set(key, (c = { space, L, x, y, z, m: null, done: false, dirty: true, used: 0 }))
-      if (of) (of.kids ||= [])[n] = c
-    }
+  function piece(space, L, x, y, z, d) {
+    const key = space + ',' + L + ',' + x + ',' + y + ',' + z
+    let c = pieces.get(key)
+    if (!c) pieces.set(key, (c = { space, L, x, y, z, m: null, done: false, dirty: true, used: 0 }))
     c.used = frameNo
     if (c.dirty) wanted.push([d + (c.done ? 0 : size(L)), c])
     return c
@@ -114,14 +109,14 @@ export function createLandDrawing({ device, land, sink = 0.02 }) {
   }
   // draws the piece or its finer ones into out; false if what should stand there is not made yet
   let seen = Infinity // (past this the game's own air hides all)
-  function visit(space, L, x, y, z, eye, sides, fw, of, n) {
+  function visit(space, L, x, y, z, eye, sides, fw) {
     const s = size(L), far = Math.hypot(Math.max(x - eye[0], 0, eye[0] - x - s), Math.max(y - eye[1], 0, eye[1] - y - s), Math.max(z - eye[2], 0, eye[2] - z - s))
-    const c = piece(space, L, x, y, z, far, of, n)
+    const c = piece(space, L, x, y, z, far)
     if (!c.done) return false
     if (L > 0 && far < s * NEAR && (c.m || L > 2 || c.dirty)) {
       const from = out.length, h = s / 2
       let all = true
-      for (let i = 0; i < 8; i++) if (!visit(space, L - 1, x + (i & 1) * h, y + ((i >> 1) & 1) * h, z + (i >> 2) * h, eye, sides, fw, c, i)) all = false
+      for (let i = 0; i < 8; i++) if (!visit(space, L - 1, x + (i & 1) * h, y + ((i >> 1) & 1) * h, z + (i >> 2) * h, eye, sides, fw)) all = false
       if (all) return true
       out.length = from
     }
@@ -143,7 +138,7 @@ export function createLandDrawing({ device, land, sink = 0.02 }) {
         wanted.sort((a, b) => a[0] - b[0])
         for (const [, c] of wanted) { make(c); if (performance.now() > until) break }
       }
-      if (frameNo % 300 === 0) for (const [k, c] of pieces) if (frameNo - c.used > 900) { c.m?.buf.destroy(); c.m?.index.destroy(); c.gone = true; pieces.delete(k) }
+      if (frameNo % 300 === 0) for (const [k, c] of pieces) if (frameNo - c.used > 900) { c.m?.buf.destroy(); c.m?.index.destroy(); pieces.delete(k) }
       return out
     },
     get waiting() { return wanted.length }, get count() { return pieces.size }, get made() { return made },

@@ -10,14 +10,11 @@
       /* the game owns the glass: no pan, zoom, double-tap, callout or tap flash anywhere */
       *, *::before, *::after { touch-action: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
       #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
-      #last { position: fixed; inset: 0; background-size: 100% 100%; }
       #boxes { position: fixed; inset: 0; overflow: hidden; }
       #status { position: fixed; left: 12px; bottom: 10px; color: #8899aa; font: 12px monospace; }
     </style>
   </head>
   <body>
-    <div id="last"></div>
-    <script>try { const s = localStorage.getItem('porter.last') || '', i = s.indexOf('|'); if (s.slice(0, i) === innerWidth + 'x' + innerHeight) document.getElementById('last').style.backgroundImage = 'url(' + s.slice(i + 1) + ')' } catch {}</script>
     <canvas id="view"></canvas>
     <div id="boxes"></div>
     <div id="status"></div>
