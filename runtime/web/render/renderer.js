@@ -864,7 +864,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     return out
   }
   // A person: made on the thread apart where there is one (nothing of them to draw till they come), else here
-  let makers = apart, known = false, missing = 0
+  let makers = apart, known = false, missing = 0, personRest = 0, madeHere = 0
+  const alone = new Set() // people the thread apart could not make
   const making = new Map() // key -> when it was asked for
   function personLaid(key, made, part) {
     if (!made.fine) { meshes.set(key, null); return null }
@@ -885,8 +886,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   function personFor(t, key, mod, part) {
     if (making.has(key) || (makers && !known && making.size)) return undefined // (the first tells what a making reads)
     // (before one is made it is not known what a making reads: all that can be told of them is)
-    const guess = !readsOf.get('avatar') && makers && mod === avatarArt ? [...(t.__raw || t).__props].filter((p) => told(t, [p])) : null
-    const reads = guess || readsOf.get('avatar'), plain = makers && reads && mod === avatarArt ? told(t, reads) : null
+    const guess = !readsOf.get('avatar') && makers && !alone.has(key) && mod === avatarArt ? [...(t.__raw || t).__props].filter((p) => told(t, [p])) : null
+    const reads = guess || readsOf.get('avatar'), plain = makers && reads && !alone.has(key) && mod === avatarArt ? told(t, reads) : null
     if (plain) {
       making.set(key, performance.now())
       makers(plain, part.isStd ? null : part.pk).then((made) => {
@@ -897,12 +898,15 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
         known = true
         if (costly) console.log(`porter made avatar apart ${Math.round(performance.now() - making.get(key))} ms ${[made.fine, ...(made.coarse || [])].filter(Boolean).map((a) => ((a.verts.byteLength + a.index.byteLength) / 1e6).toFixed(1))} MB${more.length ? ' again ' + more.filter((r) => !reads.includes(r.split('\u0000')[0])).join(' ').slice(0, 200) : ''}`)
         making.delete(key)
-      }, (e) => { console.warn('porter: people are made on the main thread: ' + (e?.message || e)); makers = null; making.clear() })
+      }, (e) => { console.warn('porter: a person is made on the main thread: ' + (e?.message || e)); if (e?.gone) { makers = null; making.clear() } else { alone.add(key); known = true; making.delete(key) } })
       return undefined
     }
+    // (made here it holds the picture up: never two in a row while a game is played)
+    if (phone && !idle && performance.now() < personRest) { missing++; return undefined }
     builtNow++
     try {
       const T0 = performance.now(), made = makePerson(mod, t, part)
+      madeHere++; personRest = performance.now() + (performance.now() - T0) * 4
       const m = personLaid(keyOf('avatar', t, readAs(made.reads)), made, part)
       if (costly) console.log(`porter made avatar ${Math.round(performance.now() - T0)} ms ${m?.count || 0}`)
       return m
@@ -1388,7 +1392,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       return px < 1 ? -1 : px > 160 ? 0 : px > 60 ? 1 : px > 20 ? 2 : 3
     }
     if (beyond && !near && !thinning && ring < 1e5) ring *= 1.6 // (all that is near stands: what is further is made)
-    builtNow = 0; missing = 0; beyond = 0; near = 0; { const n = performance.now(); spentTill = n + (hurry || idle ? Math.max(24, Math.min(120, (n - begunAt) * 0.4)) : phone ? 6 : 12); begunAt = n } // (where a picture takes long, as much of it as makes the place stand in the same time)
+    builtNow = 0; missing = 0; beyond = 0; near = 0; { const n = performance.now(); spentTill = n + (hurry || idle ? Math.max(24, Math.min(120, (n - begunAt) * 0.4)) : phone ? 4 : 12); begunAt = n } // (where a picture takes long, as much of it as makes the place stand in the same time)
     thinOn()
     if (phone) makeLater(space, at, hurry)
     if (++frameNo % 120 === 0) letGo()
@@ -1441,8 +1445,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     // (who is out of sight is made ready meanwhile, one a frame, so none waits to be made as they come into it)
     // (and after one is made, some pictures go by free of it: a making takes many pictures' time)
     unmade = builtNow > 0 || making.size > 0 || missing > 0 || !!thinning
-    if (performance.now() >= restTill) for (const [name, mod, t, part] of later) { const t0 = performance.now(); meshFor(name, mod, t, part); if (making.size > 2) break; if (builtNow) { unmade = true; if (!hurry) restTill = performance.now() + (performance.now() - t0) * 3; break } }
-    if (landPart && land3) for (const m of land3.gather(space, at, sides, fw, landPart.aired ? seenTo : Infinity)) { const first = inst.n / 2; pushInst(0xffffffff, 0); opaque.push([landPart, m, first, 1]) }
+    if (performance.now() >= restTill) for (const [name, mod, t, part] of later) { const t0 = performance.now(); meshFor(name, mod, t, part); if (making.size > 2) break; if (builtNow) { unmade = true; if (!hurry || phone) restTill = performance.now() + (performance.now() - t0) * 3; break } }
+    if (landPart && land3) for (const m of land3.gather(space, at, sides, fw, landPart.aired ? seenTo : Infinity, phone && !hurry && !idle ? Math.max(0.5, spentTill - performance.now()) : null)) { const first = inst.n / 2; pushInst(0xffffffff, 0); opaque.push([landPart, m, first, 1]) }
     else if (landPart && land?.column) {
       const cx = Math.floor(at[0] / CH), cz = Math.floor(at[2] / CH), RR = 6
       for (let i = -RR; i <= RR; i++) for (let j = -RR; j <= RR; j++) {
@@ -1555,7 +1559,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const kept = () => [...meshes].map(([k, m]) => [k.slice(0, 300), m ? m.count : 0])
   const solidBytes = () => { let n = 0; for (const a of solidTris.values()) n += a?.byteLength || 0; return n }
   // (while the cover is up: everyone there is made at once, one a picture; made: none is left to make)
-  return { set costly(v) { costly = v }, set idle(v) { idle = v }, set hurry(v) { hurry = v }, get made() { return allIn && !pressing && !(landPart && land3?.waiting) && (makers ? !missing && !thinning : !unmade) }, get later() { return [later.size, shadeWanted.size, laterBusy, pressing, frameNo] }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
+  return { get people() { return `people ${makers ? apart.state : apart?.state || 'here'}, ${madeHere} here, ${making.size} making` }, set costly(v) { costly = v }, set idle(v) { idle = v }, set hurry(v) { hurry = v }, get made() { return allIn && !pressing && !(landPart && land3?.waiting) && (makers ? !missing && !thinning : !unmade) }, get later() { return [later.size, shadeWanted.size, laterBusy, pressing, frameNo] }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
 }
 
 function num(v) { return typeof v === 'number' ? v : typeof v === 'boolean' ? +v : Number(v) || 0 }
