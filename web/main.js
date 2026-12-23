@@ -148,12 +148,19 @@ let kept = false
 function keepLast() {
   kept = true
   try {
-    const c = document.createElement('canvas'), k = Math.min(1, 900 / Math.max(canvasEl.width, canvasEl.height)); c.width = Math.round(canvasEl.width * k); c.height = Math.round(canvasEl.height * k)
-    c.getContext('2d').drawImage(canvasEl, 0, 0, c.width, c.height)
-    c.toBlob((b) => { if (!b) return; const r = new FileReader(); r.onload = () => { try { localStorage.setItem('porter.last', innerWidth + 'x' + innerHeight + '|' + r.result) } catch {} }; r.readAsDataURL(b) }, 'image/jpeg', 0.8)
+    // (a picture the game itself turns on an upright glass is kept as it is seen: wide)
+    const turned = turnedPicture(), W = canvasEl.width, H = canvasEl.height, w = turned ? H : W, h = turned ? W : H, k = Math.min(1, 720 / Math.max(w, h))
+    const c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k)
+    const g = c.getContext('2d')
+    if (turned) { g.translate(0, c.height); g.rotate(-Math.PI / 2) }
+    g.drawImage(canvasEl, 0, 0, turned ? c.height : c.width, turned ? c.width : c.height)
+    const how = w > h ? 'wide' : 'tall'
+// (at once: what is left for when the page is idle may never come while a place is still being made)
+    localStorage.setItem('porter.last', how + '|' + c.toDataURL('image/jpeg', 0.75))
   } catch {}
 }
-let worldUp = false
+let worldUp = 0
+const halts = []; let doing = ''
 canvasEl.style.opacity = 0; canvasEl.style.transition = 'opacity .4s'
 // Where a picture's time goes, written on the glass: three fingers held a second show it and put it away
 let gauge = null, lapAt = 0, laps = {}, gaugeN = 0, gaugeAt = 0, card = 0
@@ -164,7 +171,7 @@ function told() {
   const now = performance.now(), s = renderer?.stats || {}
   if (++gaugeN % 15 === 0 && renderer) renderer.device.queue.onSubmittedWorkDone().then(() => { card += (performance.now() - now - card) * 0.3 })
   if (now - gaugeAt < 1000) return
-  gauge.textContent = `${(gaugeN * 1000 / (now - gaugeAt)).toFixed(0)} a second  ${Object.entries(laps).map(([k, v]) => k + ' ' + (v / gaugeN).toFixed(1)).join('  ')}  card ${card.toFixed(0)}\n${canvasEl.width}x${canvasEl.height}  detail ${s.detail}  longest ${worstGap.toFixed(0)}  ${renderer?.people || ''}${renderer?.made ? '' : '  still making'}\ndraws ${s.draws}  tris ${Math.round((s.triangles || 0) / 1000)}k\n${(s.costs || []).slice(0, 7).map(([n, [t, d, c]]) => `${n} ${Math.round(t / 1000)}k/${c}`).join('  ')}`
+  gauge.textContent = `${(gaugeN * 1000 / (now - gaugeAt)).toFixed(0)} a second  ${Object.entries(laps).map(([k, v]) => k + ' ' + (v / gaugeN).toFixed(1)).join('  ')}  card ${card.toFixed(0)}\n${canvasEl.width}x${canvasEl.height}  detail ${s.detail}  longest ${worstGap.toFixed(0)}  ${renderer?.people || ''}${renderer?.made ? '' : '  still making'}\nup ${(upAt / 1000).toFixed(1)} world ${(worldUp / 1000).toFixed(1)} all ${(whole / 1000).toFixed(1)}  halts ${halts.slice(-5).join(', ') || 'none'}\ndraws ${s.draws}  tris ${Math.round((s.triangles || 0) / 1000)}k\n${(s.costs || []).slice(0, 7).map(([n, [t, d, c]]) => `${n} ${Math.round(t / 1000)}k/${c}`).join('  ')}`
   gaugeAt = now; gaugeN = 0; laps = {}; worstGap = 0
 }
 let threeAt = 0
@@ -177,6 +184,8 @@ function frame(now) {
   requestAnimationFrame(frame)
   const frameDt = Math.min(Math.max((now - last) / 1000, 0), 0.1) // the real time this picture covers
   if (gauge) worstGap = Math.max(worstGap, now - last)
+  if (now - last > 300 && halts.length < 40) halts.push(`${(now / 1000).toFixed(1)}s ${Math.round(now - last)}${doing ? ' ' + doing : renderer?.shading ? ' shadows' : ''}`)
+  doing = ''
   acc = Math.min(acc + (now - last) / 1000, 0.25)
   last = now
   platform.poll()
@@ -194,10 +203,11 @@ function frame(now) {
   if (renderer && pointer.touch) renderer.idle = menuUp()
   try { renderer?.frame(engine.me) } catch (e) { renderProblem('stopped: ' + e.message); renderer = null }
   lap('draw')
-  if (whole && !kept && pointer.touch && now - whole > 6000 && menuUp()) keepLast()
+  // (once, soon after the world is up: whoever is quick to play has it kept too)
+  if (worldUp && !kept && pointer.touch && (whole || now - worldUp > 1500) && menuUp()) { doing = 'keeping the menu'; keepLast() }
   boxes.draw()
   lap('boxes')
-  if (!worldUp && renderer && (whole || (upAt && now - upAt > 2500))) { worldUp = true; canvasEl.style.opacity = 1; setTimeout(() => document.getElementById('last')?.remove(), 700) }
+  if (!worldUp && renderer && (whole || (upAt && now - upAt > (menuUp() && document.getElementById('last')?.style.backgroundImage.startsWith('url') ? 6000 : 2500)))) { worldUp = now; if (pointer.touch) renderer.calm = true; canvasEl.style.opacity = 1; setTimeout(() => document.getElementById('last')?.remove(), 700) }
   if (!whole && renderer) { const up = now - (upAt ||= now); if (++pictures > 2 && (up > 12000 || (renderer.stats.ready && renderer.made))) { whole = now; renderer.hurry = false } }
   stickRing()
   platform.endFrame()

@@ -9,15 +9,30 @@
       html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0f16; touch-action: none; user-select: none; -webkit-user-select: none; font-family: system-ui, sans-serif; }
       /* the game owns the glass: no pan, zoom, double-tap, callout or tap flash anywhere */
       *, *::before, *::after { touch-action: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
-      #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
-      #last { position: fixed; inset: 0; background-size: 100% 100%; }
+      #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; }
+      #last { position: fixed; inset: 0; background-size: cover; background-position: center; }
       #boxes { position: fixed; inset: 0; overflow: hidden; }
       #status { position: fixed; left: 12px; bottom: 10px; color: #8899aa; font: 12px monospace; }
     </style>
   </head>
   <body>
     <div id="last"></div>
-    <script>try { const s = localStorage.getItem('porter.last') || '', i = s.indexOf('|'); if (s.slice(0, i) === innerWidth + 'x' + innerHeight) document.getElementById('last').style.backgroundImage = 'url(' + s.slice(i + 1) + ')' } catch {}</script>
+    <script>
+      // The game's place behind its menu until the world itself is up: as this device last saw it, else as it looked
+      // when the game was built (first.jpg, where the build made one). Kept as wide or tall; a wide one is turned on an
+      // upright glass, as the app starts upright even in a hand that holds it sideways.
+      window.__lay = () => { try {
+        const el = document.getElementById('last'); if (!el) return
+        const s = localStorage.getItem('porter.last') || '', i = s.indexOf('|'), kept = i === 4 && /^(wide|tall)$/.test(s.slice(0, 4))
+        const how = kept ? s.slice(0, 4) : 'wide', url = kept ? s.slice(5) : document.body.dataset.first
+        const tall = innerHeight > innerWidth
+        if (!url || (how === 'tall' && !tall)) { el.style.backgroundImage = 'none'; return }
+        el.style.backgroundImage = 'url(' + url + ')'
+        const turn = how === 'wide' && tall
+        el.style.cssText += turn ? `;inset:auto;left:50%;top:50%;width:${innerHeight}px;height:${innerWidth}px;transform:translate(-50%,-50%) rotate(90deg)` : ';inset:0;left:0;top:0;width:auto;height:auto;transform:none'
+      } catch {} }
+      __lay(); addEventListener('resize', __lay)
+    </script>
     <canvas id="view"></canvas>
     <div id="boxes"></div>
     <div id="status"></div>
