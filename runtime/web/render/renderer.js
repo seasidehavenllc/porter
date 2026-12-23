@@ -895,7 +895,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
         if (guess && more.every((r) => reads.includes(r.split('\u0000')[0]))) personLaid(keyOf('avatar', plain, readAs(made.reads)), made, part)
         else if (more.length) readAs(more); else personLaid(key, made, part)
         known = true
-        if (costly) console.log(`porter made avatar apart ${Math.round(performance.now() - making.get(key))} ms ${[made.fine, ...(made.coarse || [])].filter(Boolean).map((a) => ((a.verts.byteLength + a.index.byteLength) / 1e6).toFixed(1))} MB${more.length ? ' again' : ''}`)
+        if (costly) console.log(`porter made avatar apart ${Math.round(performance.now() - making.get(key))} ms ${[made.fine, ...(made.coarse || [])].filter(Boolean).map((a) => ((a.verts.byteLength + a.index.byteLength) / 1e6).toFixed(1))} MB${more.length ? ' again ' + more.filter((r) => !reads.includes(r.split('\u0000')[0])).join(' ').slice(0, 200) : ''}`)
         making.delete(key)
       }, (e) => { console.warn('porter: people are made on the main thread: ' + (e?.message || e)); makers = null; making.clear() })
       return undefined
@@ -920,8 +920,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     if (failed.has(key)) return null
     if (name === 'avatar') return personFor(t, key, mod, part)
     // (what is near is made first, and only so much of it in one picture; what waits is drawn as fine or coarse as there is)
-    if (meshFar > ring) beyond++
-    if (meshFar > ring || thinning || tooLong()) { for (const q of [key, key + '#1', key + '#2', key + '#3']) { const o = meshes.get(q); if (o) { o.used = frameNo; return o } } return undefined }
+    if (meshFar > ring || thinning || tooLong()) { for (const q of [key, key + '#1', key + '#2', key + '#3']) { const o = meshes.get(q); if (o) { o.used = frameNo; return o } } if (meshFar > ring) beyond++; return undefined }
     builtNow++
     try {
       const r = new Set()
@@ -1388,7 +1387,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       const px = (r / far) * pxPerRad
       return px < 1 ? -1 : px > 160 ? 0 : px > 60 ? 1 : px > 20 ? 2 : 3
     }
-    if (!missing && beyond && ring < 1e5) ring *= 1.6 // (all that is near stands: what is further is made)
+    if (beyond && missing === beyond && !thinning && ring < 1e5) ring *= 1.6 // (all that is near stands: what is further is made)
     builtNow = 0; missing = 0; beyond = 0; spentTill = performance.now() + (hurry ? 22 : phone ? 6 : 12)
     thinOn()
     if (phone) makeLater(space, at, hurry)
