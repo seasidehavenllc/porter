@@ -20,9 +20,10 @@ import { modelOf, loadedModels } from '../../models.js'
 import { EMIT, emitPart, emitRows, fillEmit } from './emit.js'
 import { finishes } from '../../finishes.js'
 import { RIGS, rigOfThing, rig } from '../../rigs.js'
+import { makeFarsight } from './farsight.js'
 import { makePasses } from './passes.js'
 import { mendLine, restOf } from './mend.js'
-import { withShadows, tall, sunReachOf, PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix, fixLogicMix, renameReserved, unreserved, OWN_FUNCTIONS } from './wgsl.js'
+import { withShadows, sunReachOf, PRELUDE, CAMERA_FLOATS, builtins, DEFAULT_LIT, paintedFn, collectShared, closure, composeModule, topLevel, structFields, formatComponents, fixBitMix, fixLogicMix, renameReserved, unreserved, OWN_FUNCTIONS } from './wgsl.js'
 
 // the land: world-space cubes, each wearing the surface its voxel() names, else the land's dye
 const LAND_SHADER = `
@@ -62,7 +63,7 @@ function packing(layout) {
 }
 // A still thing's shape made coarser for the far: corners in one cell come together, triangles that fold away are left
 // out, and each that stays keeps its own look (color, normal). Cells are parts of the shape's own reach
-const SCENE_CELL = [1 / 512, 1 / 256, 1 / 128, 1 / 64, 1 / 32]
+const SCENE_CELL = [1 / 512, 1 / 256, 1 / 128, 1 / 64, 1 / 32, 1 / 16, 1 / 8, 1 / 4]
 export function thinner(arr, stride, cell, cuts, cutsOut) {
   const s4 = stride / 4, f = new Float32Array(arr.buffer, arr.byteOffset, arr.byteLength / 4), u = new Uint32Array(arr.buffer, arr.byteOffset, arr.byteLength / 4), n = Math.floor(f.length / s4 / 3) * 3
   let bits = 4; while (1 << bits < n * 1.5) bits++
@@ -385,7 +386,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const gameArt = mods.get('avatar/art')
   bodyOfArt(null)
   const person = gameArt && cornered(gameArt) ? await import('lib/avatar/person').catch(() => null) : null
-  tall(typeof person?.bodyOf === 'function' ? person.TALL : 0)
+  // (how tall the body is that its shaders reckon with: the same one, or a hand and what it holds part)
+  if (typeof person?.bodyOf === 'function' && person.TALL > 0) pool.set('avatarTall', { ...pool.get('avatarTall'), name: 'avatarTall', text: `const avatarTall = ${Number(person.TALL).toFixed(4)};` })
   const avatarArt = gameArt && cornered(gameArt) ? ownArt(gameArt, person) : gameArt || voxelLib
   if (world.defs.has('avatar') || true) drawn.push(['avatar', avatarArt])
   // a file with a mesh and no schema, that no other file takes for its own use, is drawn once, where it lies
@@ -592,7 +594,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     })).catch((e) => { console.warn(`porter: ${name} throws no shadow: ${String(e?.message || e).slice(0, 400)}`); return null }) : null
     // (a phone makes these later, one at a time and only of what it draws: all at once with the rest is more than it may hold)
     // (its people's are begun at once, and waited for by nothing)
-    const made1 = { pipeline, shade: shade && !phone ? await shade() : null, shadeLater: phone && name !== 'avatar' ? shade : null, group1: g1.group, isStd, layout, floats, pk, vertexCount, blend: !!blend, fallback }
+    const made1 = { pipeline, shade: shade && !phone ? await shade() : null, shadeLater: phone && name !== 'avatar' ? shade : null, group1: g1.group, isStd, aired: composed.aired, layout, floats, pk, vertexCount, blend: !!blend, fallback }
     if (phone && shade && name === 'avatar') shade().then((q) => { made1.shade = q })
     return made1
   }
@@ -685,7 +687,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     if (layers.length) { scatterPart = p; scattered = createScatter({ device, layers, hides: (space, x, y, z) => { const h = raycast([space, x, y + 2.5, z], [0, -1, 0], 2.6); return !!h?.thing } }) }
   }).catch((e) => report('geometry/scatter', e.message)) : null
 
-  let passes = null
+  let passes = null, farsight = null, seenTo = Infinity
+  makeFarsight({ device, pool, resources, layout0 }).then((f) => { farsight = f }, () => {})
   if (all.some(([, m]) => Array.isArray(m.passes))) makePasses({ device, all, pool, resources, layout0, textures: painted, report }).then((p) => { passes = p; stats.passes = p.count; for (const [f, l] of p.left) console.warn('porter: a pass not made: ' + f + ' ' + l) }).catch((e) => report('passes', e.message))
 
   // sky and post: fullscreen passes made from the game's fn sky, fn post and fn tonemap
@@ -836,7 +839,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       let gone = d[0] * fw[0] + d[1] * fw[1] + d[2] * fw[2] < -reach
       for (let q = 0; q < 4 && !gone; q++) { const n = sides[q]; gone = d[0] * n[0] + d[1] * n[1] + d[2] * n[2] > reach }
       if (gone) { run = null; continue }
-      const l = m.finer ? thinFor(m, Math.max(0, Math.hypot(d[0], d[1], d[2]) - reach) / pxPerRad / big) : m, q = l.patches[i]
+      const l = m.finer ? thinFor(m, (Math.max(0, Math.hypot(d[0], d[1], d[2]) - reach) * blur) / pxPerRad / big) : m, q = l.patches[i]
       if (!q.count) continue
       if (run && run.of === l && run.start + run.count === q.first) run.count += q.count
       else out.push((run = { of: l, buf: l.buf, start: q.first, count: q.count }))
@@ -1185,6 +1188,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const inst = { a: new Uint32Array(4096), n: 0 }
   const pushInst = (slot, i) => { if (inst.n + 2 > inst.a.length) { const b = new Uint32Array(inst.a.length * 2); b.set(inst.a); inst.a = b } inst.a[inst.n++] = slot; inst.a[inst.n++] = i }
   const stats = { get ready() { return looksIn !== null }, get surfaces() { return looksIn || 0 } }
+  // how many of the glass's pixels a detail may be lost in: a phone's are too small to tell one from two
+  let blur = 1
   let detail = phone ? 0.5 : 1 // (a phone starts at half the small things, and earns more by being quick)
   // render scale: ?scale=0.5 draws at half resolution (slow GPUs, phones)
   const renderScale = Math.min(2, Math.max(0.25, Number(new URLSearchParams(location.search).get('scale')) || 1))
@@ -1333,7 +1338,9 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     // a thing that is not a person: out of sight (with room to spare for a shape that leaves its box) or
     // under a pixel across, it is not drawn (-1); else how finely it is made, by its size on the glass
     const pxPerRad = h / 2 / ty
-    const lodOf = (t, mod) => {
+    seenTo = farsight && !flat ? farsight.far(at, space) : Infinity; stats.seenTo = seenTo
+    blur = !phone ? 1 : detail > 0.5 ? 1.5 : detail > 0.25 ? 2 : 3
+    const lodOf = (t, mod, part) => {
       const a = t.at
       if (!a || typeof a[0] === 'object' || typeof a[1] !== 'number') return 0
       const sz = t.size, B = mod?.bounds, own = Array.isArray(sz) ? Math.hypot(sz[0] || 1, sz[1] || 1, sz[2] || 1) / 2 : 1
@@ -1345,6 +1352,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       const room = r * 1.5 + 5
       if (d[0] * fw[0] + d[1] * fw[1] + d[2] * fw[2] < -room) return -1
       for (const n of sides) if (d[0] * n[0] + d[1] * n[1] + d[2] * n[2] > room) return -1
+      if (part.aired && far - room > seenTo) return -1 // (lost in the game's own air)
       const px = (r / far) * pxPerRad
       return px < 1 ? -1 : px > 160 ? 0 : px > 60 ? 1 : px > 20 ? 2 : 3
     }
@@ -1373,14 +1381,14 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
         let m
         if (part.vertexCount) m = { count: part.vertexCount, buf: null }
         else {
-          const lod = lodOf(t, mod)
+          const lod = lodOf(t, mod, part)
           if (lod < 0) continue
           m = meshFor(name, mod, t, part, lod); if (!m) { if (m === undefined) missing++; continue }
           if (m.patches && !flat && n === 1 && !part.blend && !RIGS.size && !mod.modelRig && t.at && typeof t.at[0] !== 'object') {
             const a = t.at, z = t.size, far = Math.hypot(a[1] - at[0], a[2] - at[1], a[3] - at[2]), wide = m.reach * (Array.isArray(z) ? Math.max(z[0] || 1, z[1] || 1, z[2] || 1) : 1)
             if (far < wide * 2.5) { const first = inst.n / 2; pushInst(slotOf.get(t.__raw || t), 0); for (const q of patchesOf(m, t, at, sides, fw, pxPerRad)) opaque.push([part, q, first, 1]); things++; continue }
           }
-          if (m.finer) { const a = t.at, z = t.size, B = mod.bounds, own = Array.isArray(z) ? Math.hypot(z[0] || 1, z[1] || 1, z[2] || 1) / 2 : 1, big = Array.isArray(z) ? Math.max(z[0] || 1, z[1] || 1, z[2] || 1) : 1; if (a && typeof a[0] !== 'object' && !flat) { const r = Math.max(own, typeof B === 'number' ? B / 2 : Array.isArray(B) ? Math.hypot(B[0] || 0, B[2] || 0) / 2 : 0); m = thinFor(m, Math.max(0, Math.hypot(a[1] - at[0], a[2] - at[1], a[3] - at[2]) - r) / pxPerRad / big) } } if (m.who) addBones(t, rigOf(t), slotOf.get(t.__raw || t))
+          if (m.finer) { const a = t.at, z = t.size, B = mod.bounds, own = Array.isArray(z) ? Math.hypot(z[0] || 1, z[1] || 1, z[2] || 1) / 2 : 1, big = Array.isArray(z) ? Math.max(z[0] || 1, z[1] || 1, z[2] || 1) : 1; if (a && typeof a[0] !== 'object' && !flat) { const r = Math.max(own, typeof B === 'number' ? B / 2 : Array.isArray(B) ? Math.hypot(B[0] || 0, B[2] || 0) / 2 : 0); m = thinFor(m, (Math.max(0, Math.hypot(a[1] - at[0], a[2] - at[1], a[3] - at[2]) - r) * blur) / pxPerRad / big) } } if (m.who) addBones(t, rigOf(t), slotOf.get(t.__raw || t))
         }
         if ((RIGS.size || mod.modelRig) && !m.who) addRig(t, slotOf.get(t.__raw || t), mod.modelRig === true ? STILL_RIG : mod.modelRig)
         let g = groups.get(m)
@@ -1400,7 +1408,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     // (and after one is made, some pictures go by free of it: a making takes many pictures' time)
     unmade = builtNow > 0 || making.size > 0
     if (performance.now() >= restTill) for (const [name, mod, t, part] of later) { const t0 = performance.now(); meshFor(name, mod, t, part); if (making.size > 2) break; if (builtNow) { unmade = true; if (!hurry) restTill = performance.now() + (performance.now() - t0) * 3; break } }
-    if (landPart && land3) for (const m of land3.gather(space, at, sides, fw)) { const first = inst.n / 2; pushInst(0xffffffff, 0); opaque.push([landPart, m, first, 1]) }
+    if (landPart && land3) for (const m of land3.gather(space, at, sides, fw, landPart.aired ? seenTo : Infinity)) { const first = inst.n / 2; pushInst(0xffffffff, 0); opaque.push([landPart, m, first, 1]) }
     else if (landPart && land?.column) {
       const cx = Math.floor(at[0] / CH), cz = Math.floor(at[2] / CH), RR = 6
       for (let i = -RR; i <= RR; i++) for (let j = -RR; j <= RR; j++) {
@@ -1443,6 +1451,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
 
     const encd = device.createCommandEncoder()
     passes?.run(encd, bind0)
+    const asked = farsight && !flat && farsight.ask(encd, bind0, at, space, performance.now())
     if (retake && shading) {
       let left = phone ? 60000 : Infinity // triangles a phone's shadows may be made of, its people's first
       const people = parts.get('avatar'), casts = phone ? [...opaque].sort((a, b) => (b[0] === people) - (a[0] === people) || a[1].count * a[3] - b[1].count * b[3]) : opaque
@@ -1498,6 +1507,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     }
     const skyRead = gatherSky(encd)
     device.queue.submit([encd.finish()])
+    if (asked) asked()
     skyRead?.()
     Object.assign(stats, { glass: [glass.size, onGlass.length], land: land3 ? [land3.count, land3.waiting] : 0, things, meshes: meshes.size, draws: opaque.length + blended.length, space, parts: [...parts.values()].filter(Boolean).length, fallbacks: [...parts.values()].filter((p) => p?.fallback).length, problems: problems.length, stubbed: [...stubbed] })
   }
@@ -1511,7 +1521,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const kept = () => [...meshes].map(([k, m]) => [k.slice(0, 300), m ? m.count : 0])
   const solidBytes = () => { let n = 0; for (const a of solidTris.values()) n += a?.byteLength || 0; return n }
   // (while the cover is up: everyone there is made at once, one a picture; made: none is left to make)
-  return { set costly(v) { costly = v }, set idle(v) { idle = v }, set hurry(v) { hurry = v }, get made() { return allIn && !pressing && (makers ? !missing : !unmade) }, get later() { return [later.size, shadeWanted.size, laterBusy, pressing, frameNo] }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
+  return { set costly(v) { costly = v }, set idle(v) { idle = v }, set hurry(v) { hurry = v }, get made() { return allIn && !pressing && !(landPart && land3?.waiting) && (makers ? !missing : !unmade) }, get later() { return [later.size, shadeWanted.size, laterBusy, pressing, frameNo] }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
 }
 
 function num(v) { return typeof v === 'number' ? v : typeof v === 'boolean' ? +v : Number(v) || 0 }
