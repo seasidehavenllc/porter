@@ -35,5 +35,5 @@ jobs:
           id=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | test("iPhone.*Pro"))] | last | .udid'); xcrun simctl list devices available | grep "$id" | head -1
           xcrun simctl boot "$id"; xcrun simctl bootstatus "$id" -b > /dev/null
           xcrun simctl install "$id" "$(find build/Build/Products -name 'App.app' -maxdepth 2 | head -1)"
-          xcrun simctl launch --console-pty "$id" com.porter.trial > "$RUNNER_TEMP/c.log" 2>&1 & sleep 150
-          grep -aoE "PT .{0,330}" "$RUNNER_TEMP/c.log" | head -80; echo "lines $(wc -l < "$RUNNER_TEMP/c.log")"; grep -acE "WebContent|terminat" "$RUNNER_TEMP/c.log" || true
+          xcrun simctl launch --console-pty "$id" com.porter.trial > "$RUNNER_TEMP/c.log" 2>&1 & sleep 110
+          grep -a "PT " "$RUNNER_TEMP/c.log" | sed 's/^.*PT /PT /' | cut -c1-330 | head -80; echo "lines $(wc -l < "$RUNNER_TEMP/c.log")"; grep -acE "WebContent|terminat" "$RUNNER_TEMP/c.log" || true

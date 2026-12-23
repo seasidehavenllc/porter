@@ -2,6 +2,7 @@
 (() => {
   const say = (...a) => console.log('PT ' + a.join(' ')), W = console.warn.bind(console)
   console.warn = (...a) => { const t = a.map(String).join(' '); if (/thread|people|worker/i.test(t)) say('WARN', t.slice(0, 300)); W(...a) }
+  const L = console.log.bind(console), made = {}; console.log = (...a) => { const t = a.map(String).join(' '), m = /^porter made avatar( apart)? (\d+) ms/.exec(t); if (m) { const k = m[1] ? 'apart' : 'here'; (made[k] ||= []).push(+m[2]); return } if (t.startsWith('PT ')) L(...a) }
   say('ua', navigator.userAgent, 'gpu', !!navigator.gpu, location.protocol, 'secure', isSecureContext)
   const tryOne = (name, make) => new Promise((ok) => { let w; const t0 = performance.now(), end = (r) => { say('worker', name, r, Math.round(performance.now() - t0) + 'ms'); try { w?.terminate() } catch {} ok() }; try { w = make(); w.onmessage = (e) => end('ANSWERS ' + e.data); w.onerror = (e) => { e.preventDefault?.(); end('ERROR ' + (e.message || 'no message')) }; setTimeout(() => end('SILENT'), 6000) } catch (e) { end('THROWS ' + e.message) } })
   const blob = (t) => URL.createObjectURL(new Blob([t], { type: 'text/javascript' })), at = new URL('./', location.href).href
@@ -15,6 +16,6 @@
     await tryOne('blob-module-import-file', () => new Worker(blob(`import('${at}pt-d.js').then((m) => postMessage(m.x), (e) => postMessage('no: ' + e.message))`), { type: 'module' }))
   })()
   let n = 0, worst = 0, last = performance.now(); const tick = () => { const t = performance.now(); n++; worst = Math.max(worst, t - last); last = t; requestAnimationFrame(tick) }; tick()
-  setInterval(() => { const P = window.__porter, R = P?.renderer; say(Math.round(performance.now() / 1000) + 's', 'pictures', n, 'worst', Math.round(worst), 'stage', P?.stage === undefined ? '-' : 'set', 'draws', R?.stats?.draws, 'made', R?.made, 'later', R?.later?.join('/'), 'view', document.getElementById('view')?.style.opacity); n = 0; worst = 0 }, 5000)
+  setInterval(() => { const P = window.__porter, R = P?.renderer; if (R) R.costly = true; say(Math.round(performance.now() / 1000) + 's', 'pictures', n, 'worst', Math.round(worst), 'stage', P?.stage === undefined ? '-' : 'set', 'draws', R?.stats?.draws, 'made', R?.made, 'people', JSON.stringify(made), 'later', R?.later?.join('/'), 'view', document.getElementById('view')?.style.opacity); n = 0; worst = 0 }, 5000)
 })()
 </script>
