@@ -827,7 +827,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   // takes no lod is made once). Each is kept by its own key; one not drawn for a while is let go.
   // (all at once, as the shape is made: its corners are not kept)
   // (one of its finenesses at a time: a picture gives making only so long, and the next shape waits for the last one's)
-  let thinning = null, spentTill = 0, ring = 48, meshFar = 0, beyond = 0
+  let thinning = null, spentTill = 0, begunAt = 0, ring = 48, meshFar = 0, beyond = 0, near = 0
   const tooLong = () => builtNow > 0 && performance.now() > spentTill
   function thinOn() { while (thinning && !tooLong()) { builtNow++; if (thinning.next().done) thinning = null } }
   function* thinFrom(m, arr, stride, std, part) {
@@ -920,7 +920,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     if (failed.has(key)) return null
     if (name === 'avatar') return personFor(t, key, mod, part)
     // (what is near is made first, and only so much of it in one picture; what waits is drawn as fine or coarse as there is)
-    if (meshFar > ring || thinning || tooLong()) { for (const q of [key, key + '#1', key + '#2', key + '#3']) { const o = meshes.get(q); if (o) { o.used = frameNo; return o } } if (meshFar > ring) beyond++; return undefined }
+    if (meshFar > ring || thinning || tooLong()) { for (const q of [key, key + '#1', key + '#2', key + '#3']) { const o = meshes.get(q); if (o) { o.used = frameNo; return o } } if (meshFar > ring) beyond++; else near++; return undefined }
     builtNow++
     try {
       const r = new Set()
@@ -1387,8 +1387,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
       const px = (r / far) * pxPerRad
       return px < 1 ? -1 : px > 160 ? 0 : px > 60 ? 1 : px > 20 ? 2 : 3
     }
-    if (beyond && missing === beyond && !thinning && ring < 1e5) ring *= 1.6 // (all that is near stands: what is further is made)
-    builtNow = 0; missing = 0; beyond = 0; spentTill = performance.now() + (hurry ? 22 : phone ? 6 : 12)
+    if (beyond && !near && !thinning && ring < 1e5) ring *= 1.6 // (all that is near stands: what is further is made)
+    builtNow = 0; missing = 0; beyond = 0; near = 0; { const n = performance.now(); spentTill = n + (hurry || idle ? Math.max(24, Math.min(120, (n - begunAt) * 0.4)) : phone ? 6 : 12); begunAt = n } // (where a picture takes long, as much of it as makes the place stand in the same time)
     thinOn()
     if (phone) makeLater(space, at, hurry)
     if (++frameNo % 120 === 0) letGo()
