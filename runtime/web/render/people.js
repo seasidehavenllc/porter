@@ -16,17 +16,18 @@ export const put = {
   uint16: (dv, o, v) => dv.setUint16(o, v & 65535, true), sint16: (dv, o, v) => dv.setInt16(o, v | 0, true),
 }
 export const bytesOf = { unorm8: 1, snorm8: 1, uint8: 1, sint8: 1, unorm16: 2, snorm16: 2, uint16: 2, sint16: 2, f32: 4, u32: 4, s32: 4 }
-// A person made coarser for the far: corners within a cell of each other, on the same bone, become the first of
-// them, and a triangle whose corners meet is left out (cells in the box's units, a person some 1.8 m to 1)
+// A person made coarser for the far: corners within a cell of each other, on the same bone and of the
+// same matter (a holster and the pistol in it part when it is drawn), become the first of them, and a triangle whose corners meet is left out (cells in the box's units, a person some 1.8 m to 1)
 export const PERSON_CELL = [0, 0.03 / 1.8, 0.06 / 1.8, 0.12 / 1.8]
 export function coarser(arr, pk, cell) {
   const stride = pk.stride, n = arr.byteLength / stride, f = new Float32Array(arr.buffer, arr.byteOffset, arr.byteLength / 4)
   const bones = pk.at.find((a) => a.name === 'bones'), bo = bones && /^(uint|sint)8/.test(bones.kind) ? bones.off : -1
+  const tone = pk.at.find((a) => a.name === 'tone'), mo = tone && tone.n === 4 && tone.kind === 'unorm8' ? tone.off + 3 : -1
   const rep = new Int32Array(n), s4 = stride / 4, u = new Uint32Array(arr.buffer, arr.byteOffset, arr.byteLength / 4), cells = new Int32Array(n * 4)
   let bits = 4; while (1 << bits < n * 1.5) bits++
   const table = new Int32Array(1 << bits).fill(-1), mask = (1 << bits) - 1
   for (let v = 0; v < n; v++) {
-    const q = v * 4, x = (cells[q] = Math.round(f[v * s4] / cell)), y = (cells[q + 1] = Math.round(f[v * s4 + 1] / cell)), z = (cells[q + 2] = Math.round(f[v * s4 + 2] / cell)), b = (cells[q + 3] = bo >= 0 ? arr[v * stride + bo] : 0)
+    const q = v * 4, x = (cells[q] = Math.round(f[v * s4] / cell)), y = (cells[q + 1] = Math.round(f[v * s4 + 1] / cell)), z = (cells[q + 2] = Math.round(f[v * s4 + 2] / cell)), b = (cells[q + 3] = (bo >= 0 ? arr[v * stride + bo] : 0) | (mo >= 0 ? arr[v * stride + mo] << 8 : 0))
     let h = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791) ^ Math.imul(b, 2654435761)) & mask, r
     while ((r = table[h]) >= 0 && (cells[r * 4] !== x || cells[r * 4 + 1] !== y || cells[r * 4 + 2] !== z || cells[r * 4 + 3] !== b)) h = (h + 1) & mask
     rep[v] = r < 0 ? (table[h] = v) : r

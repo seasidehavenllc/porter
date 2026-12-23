@@ -97,11 +97,12 @@ ${CAMERA_STRUCT}
 `
 // The sun's own picture of depth, where this device can carry it: two more things every shader is given.
 export function withShadows() { if (!PRELUDE.includes('shadowMap_')) PRELUDE += '@group(0) @binding(11) var shadowMap_: texture_depth_2d;\n@group(0) @binding(12) var shadowSampler: sampler_comparison;\n' }
-export const SUN_REACH = `fn sunReach(at: vec3f) -> f32 {
+// size: that picture's own, taps: how many places round one are asked (each is four corners, smoothed)
+export const sunReachOf = (size, taps) => `fn sunReach(at: vec3f) -> f32 {
   let m = mat4x4f(lamps_[137], lamps_[138], lamps_[139], lamps_[140]); let p = (m * vec4f(at, 1.)).xyz;
   let edge = max(abs(p.x), abs(p.y)); if (lamps_[136].z < .5 || edge > .99 || p.z > 1. || p.z < 0.) { return 1.; }
-  let uv = vec2f(p.x * .5 + .5, .5 - p.y * .5); var lit = 0.; let t = 1. / 2048.;
-  for (var i = 0u; i < 4u; i++) { let o = vec2f(f32(i & 1u) - .5, f32(i >> 1u) - .5) * t * 1.6; lit += textureSampleCompareLevel(shadowMap_, shadowSampler, uv + o, p.z - .0004); }
+  let uv = vec2f(p.x * .5 + .5, .5 - p.y * .5); var lit = 0.; let t = 1. / ${size}.;
+  ${taps === 1 ? 'lit = 4. * textureSampleCompareLevel(shadowMap_, shadowSampler, uv, p.z - .0004);' : 'for (var i = 0u; i < 4u; i++) { let o = vec2f(f32(i & 1u) - .5, f32(i >> 1u) - .5) * t * 1.6; lit += textureSampleCompareLevel(shadowMap_, shadowSampler, uv + o, p.z - .0004); }'}
   return mix(lit * .25, 1., smoothstep(.8, .99, edge));
 }`
 // shared built-in functions, pulled in by name when referenced (SLOT_ and THINGS_ are filled in per frame layout)
