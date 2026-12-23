@@ -15,7 +15,7 @@ export function peopleApart(data) {
     waiting.clear()
   }
   const start = () => {
-    starts++
+    starts++; say.up = false
     // (where a web view will not start a thread from the app's own files, a line written here that loads them may)
     const at = new URL(file, location.href).href, from = starts % 2 ? at : URL.createObjectURL(new Blob([`import ${JSON.stringify(at)}`], { type: 'text/javascript' }))
     try { worker = new Worker(from, { type: 'module' }) } catch (e) { return starts < 4 ? start() : quit(e?.message || String(e)) }
@@ -32,14 +32,16 @@ export function peopleApart(data) {
     }
     mine.onmessage = ({ data: { id, made, error } }) => {
       if (mine !== worker) return
-      if (id === 0) { if (error) return stopped(error); up = true; say.state = starts > 1 ? 'apart, start ' + starts : 'apart'; return }
+      if (id === 0) { if (error) return stopped(error); up = true; say.up = true; say.state = starts > 1 ? 'apart, start ' + starts : 'apart'; return }
       const w = waiting.get(id)
       if (!w) return
       waiting.delete(id)
       if (error) w[1](new Error(error)); else w[0](made)
     }
-    mine.onerror = (e) => { e.preventDefault?.(); stopped(e.message || 'the thread stopped') }
-    setTimeout(() => { if (!up) stopped('the thread did not come up') }, 60000)
+    // (an error said by a file as it is read is no end of the thread: what it says goes in the readout. One with
+    // nothing to say is: the thread's own file did not load)
+    mine.onerror = (e) => { e.preventDefault?.(); if (e.message) { say.said = String(e.message).slice(0, 80); console.warn('porter: the thread apart says: ' + e.message) } else if (!up) stopped('its file did not load') }
+    setTimeout(() => { if (!up) stopped('the thread did not come up') }, 20000)
     mine.postMessage({ id: 0, data })
     for (const [id, w] of waiting) { w[3]++; mine.postMessage({ id, ...w[2] }) }
   }
@@ -48,7 +50,7 @@ export function peopleApart(data) {
     const id = ++ids, m = { thing, pk }
     waiting.set(id, [yes, no, m, 1]); worker.postMessage({ id, ...m })
   })
-  say.state = 'coming'
+  say.state = 'coming'; say.up = false; say.since = performance.now(); say.said = ''
   if (typeof Worker !== 'function') return null
   start()
   return worker ? say : null

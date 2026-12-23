@@ -1,4 +1,5 @@
 // The thread apart on which people are made (runtime/web/render/people.js): told what a person is, it answers their corners.
+import './people-quiet.js'
 import 'virtual:porter-wgsl'
 import { art as load } from 'virtual:people'
 import { descriptions } from '../runtime/lib/avatar/person.js'
