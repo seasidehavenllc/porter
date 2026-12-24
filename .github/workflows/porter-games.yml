@@ -1,20 +1,22 @@
-# The Porter page's "Refresh": reads your games on Spawn and saves the list on the porter-data branch.
-name: porter-games
-run-name: List my Spawn games
-on: workflow_dispatch
-permissions: { contents: write }
+name: Porter games
+on: { workflow_dispatch: {} }
+permissions: { contents: read }
 jobs:
-  games:
+  look:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
-      - name: Install Porter
-        run: npm ci --no-audit --no-fund
-      - name: Read my games on Spawn
-        env: { SPAWN_TOKEN: "${{ secrets.SPAWN_TOKEN }}" }
-        run: node bin/porter.js games > "$RUNNER_TEMP/games.json"
-      - name: Save the list
-        run: scripts/porter-data.sh games "$RUNNER_TEMP/games.json"
+        with: { node-version: 22 }
+      - run: npm ci --no-audit --no-fund > /dev/null 2>&1 || npm i --no-audit --no-fund > /dev/null 2>&1
+      - run: npm i --no-save --no-audit --no-fund playwright-core@1.63.0 > /dev/null 2>&1 && npx playwright-core@1.63.0 install --with-deps chromium > /dev/null 2>&1
+      - run: GAME=$PWD/test/games/draw OUT=$RUNNER_TEMP/dr npx vite build --config web/vite.config.js 2>&1 | grep -E "built in|rror"; cp -r test/games/draw/cdn $RUNNER_TEMP/dr/
+      - run: |
+          t() { sed "s#^const ways = .*#const ways = [$2]#" src/first-look.js > src/fl-t.js; echo "TRY $1: $(node src/fl-t.js $RUNNER_TEMP/dr 58 2>&1 | tail -1 | cut -c1-900)"; }
+          t own "{ touch: true, w: 560, h: 260 }"
+          t shown "{ plain: true, w: 480, h: 222 }"
+          t whole "{ plain: true, whole: true, w: 480, h: 222 }"
+          t angle "{ plain: true, w: 480, h: 222, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--enable-features=Vulkan', '--use-vulkan=swiftshader'] }"
+          t bare "{ plain: true, w: 480, h: 222, args: [] }"
+          echo "TRY check: $(node src/survey-see.js test/games/draw $RUNNER_TEMP/dr 2>&1 | grep SEEN)"

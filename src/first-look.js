@@ -28,7 +28,7 @@ function finish() {
 async function open(way, most) {
   const until = Date.now() + most, left = () => until - Date.now(), seen = [`${way.touch ? 'phone' : 'window'} ${way.w}${way.plain ? ' plain' : ''}`]
   said.push(seen)
-  const b = await chromium.launch({ logger: { isEnabled: (n) => n === 'browser', log: (n, how, m) => { if (/gpu.process|exit_code|out of memory|OOM|watchdog|SIG[A-Z]{3}|FATAL|Check failed/i.test(m) && !/<launching>|--no-sandbox/.test(m) && seen.length < 30) seen.push('[' + String(m).replace(/.*?\]\s*/, '').slice(0, 160) + ']') } }, args: ['--enable-logging=stderr', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu-watchdog', '--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader'] })
+  const b = await chromium.launch({ ...(way.whole ? { channel: 'chromium' } : {}), logger: { isEnabled: (n) => n === 'browser', log: (n, how, m) => { if (/gpu.process|exit_code|out of memory|OOM|watchdog|SIG[A-Z]{3}|FATAL|Check failed/i.test(m) && !/<launching>|--no-sandbox/.test(m) && seen.length < 30) seen.push('[' + String(m).replace(/.*?\]\s*/, '').slice(0, 160) + ']') } }, args: ['--enable-logging=stderr', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu-watchdog', '--enable-unsafe-webgpu', ...(way.args || ['--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface', '--use-vulkan=swiftshader']), '--use-webgpu-adapter=swiftshader'] })
   const p = await (await b.newContext({ viewport: { width: way.w, height: way.h }, ...(way.touch ? { hasTouch: true, isMobile: true } : {}) })).newPage()
   p.on('console', (m) => { const l = /gpu lost.{0,160}/i.exec(m.text()); if (l) seen.push(`at ${Math.round((Date.now() - T0) / 1000)} s ${l[0]}, ${Math.round(os.freemem() / 1048576)} MB free`) }); p.on('crash', () => seen.push('the page died'))
   // (plain: nothing of the page is touched, and the browser's own screenshot is the picture)
@@ -36,8 +36,14 @@ async function open(way, most) {
     if (touch) Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 5 })
     // (drawn without a card, a picture takes long: the next is begun once the last is done, or they queue up for minutes)
     let queue = null
-    const conf = GPUCanvasContext.prototype.configure
-    GPUCanvasContext.prototype.configure = function (c) { globalThis.__glass = { ctx: this, ...c }; return conf.call(this, { ...c, usage: (c.usage ?? 16) | 1 }) } // (its texture may be copied from)
+    // (what is drawn is never handed to the browser to show, only copied from: showing it is what fails without a card)
+    let glass = null, tex = null
+    GPUCanvasContext.prototype.configure = function (c) { glass = c; globalThis.__glass = { ctx: this, ...c } }
+    GPUCanvasContext.prototype.getCurrentTexture = function () {
+      const { width, height } = this.canvas
+      if (!tex || tex.width !== width || tex.height !== height) { tex?.destroy(); tex = glass.device.createTexture({ size: [width, height], format: glass.format, viewFormats: glass.viewFormats || [], usage: (glass.usage ?? 16) | 1 }) }
+      return tex
+    }
     const D = GPUAdapter.prototype.requestDevice, raf = requestAnimationFrame.bind(globalThis)
     GPUAdapter.prototype.requestDevice = async function (...a) { const d = await D.apply(this, a); queue = d.queue; return d }
     globalThis.requestAnimationFrame = (f) => { if (!queue) return raf(f); queue.onSubmittedWorkDone().then(() => raf(f), () => raf(f)); return 0 }
