@@ -4,6 +4,7 @@
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
+import os from 'node:os'
 import { createRequire } from 'node:module'
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT || 'playwright-core')
 const [, , dir, most = '420'] = process.argv, T0 = Date.now(), left = () => +most * 1000 - (Date.now() - T0)
@@ -27,9 +28,9 @@ function finish() {
 async function open(way, most) {
   const until = Date.now() + most, left = () => until - Date.now(), seen = [`${way.touch ? 'phone' : 'window'} ${way.w}${way.plain ? ' plain' : ''}`]
   said.push(seen)
-  const b = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu-watchdog', '--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader'] })
+  const b = await chromium.launch({ logger: { isEnabled: (n) => n === 'browser', log: (n, how, m) => { if (/gpu.process|exit_code|out of memory|OOM|watchdog|SIG[A-Z]{3}|FATAL|Check failed/i.test(m) && !/<launching>|--no-sandbox/.test(m) && seen.length < 30) seen.push('[' + String(m).replace(/.*?\]\s*/, '').slice(0, 160) + ']') } }, args: ['--enable-logging=stderr', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu-watchdog', '--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader'] })
   const p = await (await b.newContext({ viewport: { width: way.w, height: way.h }, ...(way.touch ? { hasTouch: true, isMobile: true } : {}) })).newPage()
-  p.on('console', (m) => { const l = /gpu lost[^:]*/i.exec(m.text()); if (l) seen.push(l[0]) }); p.on('crash', () => seen.push('the page died'))
+  p.on('console', (m) => { const l = /gpu lost.{0,160}/i.exec(m.text()); if (l) seen.push(`at ${Math.round((Date.now() - T0) / 1000)} s ${l[0]}, ${Math.round(os.freemem() / 1048576)} MB free`) }); p.on('crash', () => seen.push('the page died'))
   // (plain: nothing of the page is touched, and the browser's own screenshot is the picture)
   if (!way.plain) await p.addInitScript((touch) => {
     if (touch) Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 5 })
