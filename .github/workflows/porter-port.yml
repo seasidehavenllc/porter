@@ -59,11 +59,11 @@ jobs:
       - name: What its menu stands on until its world is up
         # one picture of the game's place, for a device that has not seen it yet; without it that is dark for some seconds
         continue-on-error: true
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: |
           npm i --no-save --no-audit --no-fund playwright-core@1.63.0 > /dev/null 2>&1
           npx playwright-core@1.63.0 install --with-deps chromium > /dev/null 2>&1
-          node src/first-look.js "$RUNNER_TEMP/out/web" 240
+          node src/first-look.js "$RUNNER_TEMP/out/web" 420
       - name: When the port fails, keep the game's files in my private repository
         # branch spawn-source of a private repository that is already there, so the failure can be read
         if: failure() && inputs.private != false
