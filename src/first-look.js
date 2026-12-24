@@ -25,12 +25,13 @@ function finish() {
 }
 // opened as a phone first; where that takes the drawing down with it (a machine without a card can run out), as a small window
 async function open(way, most) {
-  const until = Date.now() + most, left = () => until - Date.now(), seen = [way.touch ? 'phone' : 'window']
+  const until = Date.now() + most, left = () => until - Date.now(), seen = [`${way.touch ? 'phone' : 'window'} ${way.w}${way.plain ? ' plain' : ''}`]
   said.push(seen)
-  const b = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage', '--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader'] })
+  const b = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu-watchdog', '--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader'] })
   const p = await (await b.newContext({ viewport: { width: way.w, height: way.h }, ...(way.touch ? { hasTouch: true, isMobile: true } : {}) })).newPage()
   p.on('console', (m) => { const l = /gpu lost[^:]*/i.exec(m.text()); if (l) seen.push(l[0]) }); p.on('crash', () => seen.push('the page died'))
-  await p.addInitScript((touch) => {
+  // (plain: nothing of the page is touched, and the browser's own screenshot is the picture)
+  if (!way.plain) await p.addInitScript((touch) => {
     if (touch) Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 5 })
     // (drawn without a card, a picture takes long: the next is begun once the last is done, or they queue up for minutes)
     let queue = null
@@ -66,7 +67,8 @@ async function open(way, most) {
     }
   }), Math.min(shot ? 30000 : 90000, left() - 3000))
   // (the first good one is kept at once; then the fullest, until all of the place is made or half the time is gone)
-  while (left() > 12000) {
+  if (way.plain) while (left() > 50000 && !state?.[0]) { await p.waitForTimeout(1500); state = (await how()) || state }
+  while (!way.plain && left() > 12000) {
     const all = state?.[0], r = await look(); seen.push(r ? r[2] || r[0] : 'slow')
     if (r && r[0] > 25 && r[1].length >= best) { best = r[1].length; shot = Buffer.from(r[1].slice(r[1].indexOf(',') + 1), 'base64') }
     if (shot && (all || left() < most / 2)) break
@@ -81,6 +83,6 @@ async function open(way, most) {
   seen.push(JSON.stringify(state))
   await Promise.race([b.close(), new Promise((ok) => setTimeout(ok, 5000))])
 }
-const ways = [{ touch: true, w: 560, h: 260 }, { w: 480, h: 222 }]
+const ways = [{ touch: true, w: 560, h: 260 }, { plain: true, w: 480, h: 222 }, { plain: true, w: 320, h: 180 }]
 for (let i = 0; i < ways.length && !shot; i++) await open(ways[i], (left() - 8000) / (ways.length - i)).catch((e) => said.push(String(e?.message || e).split('\n')[0].slice(0, 90)))
 finish()
