@@ -5,6 +5,7 @@ import { noBar } from '../runtime/bars.js'
 import { storeNames } from '../src/assets.js'
 import fs from 'node:fs'
 import path from 'node:path'
+import { peopleAhead } from './people-ahead.js'
 import { fileURLToPath } from 'node:url'
 import YAML from 'yaml'
 import { BRINGS } from '../runtime/brings.js'
@@ -263,11 +264,17 @@ function importedFiles(root, js) {
 
 // (whether it is one to be made on the thread apart, that thread finds as it loads it)
 const ownPeople = (root) => { const f = path.join(root, 'avatar/art.js'); return fs.existsSync(f) ? f : null }
+// every person the game describes, made now (web/people-ahead.js); kept till the maker or the people change
+const people = () => ({ name: 'porter-people', apply: 'build', async closeBundle() {
+  if (!ownPeople(GAME) || process.env.PORTER_NOAHEAD) return
+  const r = await peopleAhead(outDir, gameData(GAME), path.join(here, '../.cache/people-made'))
+  if (r) console.log(`people made ahead: ${r.n} of ${r.of ?? 0}, ${(r.size / 1e6).toFixed(0)} MB${r.why.length ? '; ' + r.why.length + ' kinds of trouble' : ''}`)
+} })
 const outDir = path.resolve(process.env.OUT || path.join(here, '../dist'))
 export default {
   root: here,
   base: './',
-  plugins: [game(), wgslOfGame(), store(), rooms()],
+  plugins: [game(), wgslOfGame(), store(), rooms(), people()],
   worker: { format: 'es', plugins: () => [game(), wgslOfGame()], rolldownOptions: { shimMissingExports: true, output: { keepNames: true } } },
   define: { __PORTER_ROOMS__: JSON.stringify(process.env.PORTER_ROOMS || '') },
   server: { fs: { allow: [GAME, path.resolve(here, '..')] } },

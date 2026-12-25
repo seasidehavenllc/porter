@@ -7,6 +7,25 @@ import { rigOf, bodyOfArt, describe } from '../../lib/avatar/person.js'
 import { figure } from '../../lib/avatar/figure.js'
 import * as voxelLib from '../../lib/avatar/blocks.js'
 
+// every attribute is sent as 32-bit numbers, whatever size the game named: a shader sees the same values
+export const wide = (f) => { const m = /^(unorm|snorm|float|uint|sint)\d+(x\d)?$/.exec(f); return m ? (m[1] === 'uint' ? 'uint32' : m[1] === 'sint' ? 'sint32' : 'float32') + (m[2] || '') : f }
+// A vertex as the game declared it: each attribute in its own small format where the GPU takes it (an 8 or
+// 16 bit pair or four, a 32 bit any), every one on a 4 byte boundary; others widened to 32 bits. A person of
+// half a million corners is then some 50 bytes a corner, not 160, on a phone whose GPU shares its memory.
+const SMALL = /^(unorm|snorm|uint|sint)(8|16)x(2|4)$/
+export function packing(layout) {
+  let off = 12
+  const at = layout.map((a) => {
+    const n = formatComponents(a.format), m = SMALL.exec(a.format)
+    const fmt = m ? a.format : wide(a.format)
+    const kind = m ? m[1] + m[2] : /^uint/.test(fmt) ? 'u32' : /^sint/.test(fmt) ? 's32' : 'f32'
+    const size = m ? (+m[2] / 8) * n : 4 * n
+    const r = { name: a.name, format: fmt, n, kind, off }
+    off += Math.ceil(size / 4) * 4
+    return r
+  })
+  return { at, stride: off }
+}
 const STD_OFFSETS = { normal: 3, color: 6, emissive: 10, material: 14, uv: 18 }
 export const put = {
   f32: (dv, o, v) => dv.setFloat32(o, v, true), u32: (dv, o, v) => dv.setUint32(o, v >>> 0, true), s32: (dv, o, v) => dv.setInt32(o, v | 0, true),

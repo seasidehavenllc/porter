@@ -4,6 +4,17 @@
 // `say.state` tells how it stands. null only where there are no threads at all.
 import file from './people-worker.js?worker&url'
 
+// The people made while the game was built (web/people-ahead.js), each a file beside it: null where there are none.
+// index: what there is, undefined while it is being read. ask(person): their packed corners.
+export function peopleMade() {
+  const at = new URL('./people-made/', document.baseURI), o = { index: undefined, ask: null }
+  if (typeof DecompressionStream !== 'function') return null
+  const read = async (f) => { const r = await fetch(new URL(f, at)); if (!r.ok) throw new Error('no ' + f); return r }
+  read('index.json').then((r) => r.json()).then((i) => { o.index = i?.people && i.pk ? i : null }).catch(() => { o.index = null })
+  o.ask = async (person) => new Uint8Array(await new Response((await read(o.index.people[person][0])).body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())
+  return o
+}
+
 export function peopleApart(data) {
   let worker = null, ids = 0, starts = 0
   const waiting = new Map() // id -> [yes, no, what was asked, how often it was sent]

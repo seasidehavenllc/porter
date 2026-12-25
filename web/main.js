@@ -11,7 +11,7 @@ import { attachInput, turnedPicture, menuUp, begun } from '../runtime/web/platfo
 import { raycast } from '../runtime/physics.js'
 import { having, spawn, time } from '../runtime/things.js'
 import { createRenderer } from '../runtime/web/render/renderer.js'
-import { peopleApart } from './people.js'
+import { peopleApart, peopleMade } from './people.js'
 import { connectRoom } from '../runtime/net.js'
 import { bonesOf } from '../runtime/web/render/bones.js'
 import { poseOf, clipsOf } from '../runtime/lib/motion.js'
@@ -96,8 +96,8 @@ function renderProblem(m) {
 async function picture() {
 const libs = (await Promise.all((library || []).map(([n, load]) => load().then((m) => [n, m], () => null)))).filter(Boolean)
 window.__porter.stage = 'the picture'
-const apart = peopleHere ? peopleApart(data) : null
-try { renderer = await createRenderer(canvasEl, { apart, mods: new Map([...[...(engine.libProps || [])].filter(([, m]) => m.shader), ...engine.mods]), libs, data, imported, emits, onError: renderProblem }); renderer.hurry = true; engine.settled('gpu') } catch (e) { renderProblem('could not start: ' + e.message) }
+const apart = peopleHere ? peopleApart(data) : null, ahead = peopleHere ? peopleMade() : null
+try { renderer = await createRenderer(canvasEl, { apart, ahead, mods: new Map([...[...(engine.libProps || [])].filter(([, m]) => m.shader), ...engine.mods]), libs, data, imported, emits, onError: renderProblem }); renderer.hurry = true; engine.settled('gpu') } catch (e) { renderProblem('could not start: ' + e.message) }
 }
 
 // Fixed 60 steps a second; boxes and input every frame.

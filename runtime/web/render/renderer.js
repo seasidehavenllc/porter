@@ -2,7 +2,8 @@
 // thing with that property, through its own shader composed by wgsl.js; a file whose shader will not
 // compile falls back to the porter's lib/mesh material and is reported. Land is drawn from column().
 // Passes: sky (the game's fn sky) -> things (lit by the game's fn lit) into HDR -> post (fn post, tonemap).
-import { put, bytesOf, cornered, ownArt, pack, recordProxy, makePerson } from './people.js'
+import { packing, wide, put, bytesOf, cornered, ownArt, pack, recordProxy, makePerson } from './people.js'
+import { unpackPerson } from './people-packed.js'
 import { emptySurfaces, loadSurfaces } from './surfaces.js'
 import { buildMesh, STRIDE, oklch, rotYXZ, Floats } from './geometry.js'
 import { world, having, time, Query } from '../../things.js'
@@ -43,25 +44,6 @@ const BASE_FIELDS = 21 // at 4, size 3, rotation 3, color 3, tint 3, player 1, v
 // The porter draws them with its own skeleton and shader: each corner rides the bone with most of it, at rest
 // where it was made, and a piece of a face that stands only 'when' is left out. What Spawn's own frame paints
 // on them (folds, cloth that sways, a face's paint) is not drawn.
-// every attribute is sent as 32-bit numbers, whatever size the game named: a shader sees the same values
-const wide = (f) => { const m = /^(unorm|snorm|float|uint|sint)\d+(x\d)?$/.exec(f); return m ? (m[1] === 'uint' ? 'uint32' : m[1] === 'sint' ? 'sint32' : 'float32') + (m[2] || '') : f }
-// A vertex as the game declared it: each attribute in its own small format where the GPU takes it (an 8 or
-// 16 bit pair or four, a 32 bit any), every one on a 4 byte boundary; others widened to 32 bits. A person of
-// half a million corners is then some 50 bytes a corner, not 160, on a phone whose GPU shares its memory.
-const SMALL = /^(unorm|snorm|uint|sint)(8|16)x(2|4)$/
-function packing(layout) {
-  let off = 12
-  const at = layout.map((a) => {
-    const n = formatComponents(a.format), m = SMALL.exec(a.format)
-    const fmt = m ? a.format : wide(a.format)
-    const kind = m ? m[1] + m[2] : /^uint/.test(fmt) ? 'u32' : /^sint/.test(fmt) ? 's32' : 'f32'
-    const size = m ? (+m[2] / 8) * n : 4 * n
-    const r = { name: a.name, format: fmt, n, kind, off }
-    off += Math.ceil(size / 4) * 4
-    return r
-  })
-  return { at, stride: off }
-}
 // A still thing's shape made coarser for the far: corners in one cell come together, triangles that fold away are left
 // out, and each that stays keeps its own look (color, normal). Cells are parts of the shape's own reach
 const SCENE_CELL = [1 / 512, 1 / 256, 1 / 128, 1 / 64, 1 / 32, 1 / 16, 1 / 8, 1 / 4]
@@ -113,7 +95,7 @@ const STILL_RIG = { ...rig('model:still', { all: { at: [0, 0, 0] } }), upright: 
 RIGS.delete('model:still') // (it is no game's)
 
 
-export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imported = [], emits = false, onError = () => {}, onProgress = () => {}, apart = null }) {
+export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imported = [], emits = false, onError = () => {}, onProgress = () => {}, apart = null, ahead = null }) {
   descriptions(data)
   if (!navigator.gpu) throw new Error('WebGPU is not available in this browser')
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
@@ -868,13 +850,16 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   let able = apart, known = false, missing = 0, personRest = 0, madeHere = 0
   const alone = new Set() // people the thread apart could not make
   const making = new Map() // key -> when it was asked for
-  function personLaid(key, made, part) {
-    if (!made.fine) { meshes.set(key, null); return null }
+  // (early: their coarser makings alone, which stand for them till the finest is there)
+  function personLaid(key, made, part, early = null) {
+    if (!made.fine && !made.coarse?.length) { meshes.set(key, null); return null }
     const lay = (a) => { const i = a.index, l = laidOut({ verts: part.isStd ? small(new Float32Array(a.verts.buffer, a.verts.byteOffset, a.verts.byteLength >> 2)) : a.verts, index: i }, i.length); l.who = made.who; l.used = frameNo; return l }
-    const m = lay(made.fine); meshes.set(key, m)
+    if (early) { const m = lay(made.fine); meshes.set(key, m); if (early[1]) m.light = early[1]; return m }
+    const m = made.fine ? lay(made.fine) : null; if (m) meshes.set(key, m)
     // (their shadow is thrown by a coarser making of them)
     const far = made.coarse.map((a, i) => { const l = lay(a); meshes.set(key + '#' + (i + 1), l); return l })
-    if (far[1]) m.light = far[0].light = far[1]
+    if (far[1]) { far[0].light = far[1]; if (m) m.light = far[1] }
+    if (!m) { meshes.set(key, far[0]); return far }
     return m
   }
   const readAs = (reads) => { const all = [...new Set([...(readsOf.get('avatar') || []), ...reads])]; readsOf.set('avatar', all); return all }
@@ -884,7 +869,54 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     try { for (const r of reads) { const [a, b] = r.split('\u0000'), v = b === undefined ? t[a] : t[a]?.[b]; if (v === undefined) continue; if (v && typeof v === 'object' && (v.__self || Object.values(v).some((x) => x && x.__self))) return null; const plain = v && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v; if (b === undefined) o[a] ??= plain; else (o[a] ??= {})[b] = plain } } catch { return null }
     return o
   }
+  // Those made while the game was built are read, not made: asked for as they are first to be seen, and unpacked a
+  // little in each picture, so that who comes up costs the game nothing
+  const coming = new Map(), unpacking = [] // key -> true, while on their way; [key, the unpacking, part] as it goes on
+  const lost = new Set() // people whose file did not come
+  let aheadFits, filesRead = 0
+  function personRead(t, key, mod, part) {
+    if (!ahead || ahead.index === null || part.isStd || mod !== avatarArt) return false
+    if (coming.has(key)) return true
+    const index = ahead.index, who = t.avatar?.drawn
+    if (!index) return true
+    if (aheadFits === undefined) { aheadFits = JSON.stringify(index.pk) === JSON.stringify(part.pk); if (aheadFits) { for (const p of Object.values(index.people)) readAs(p[1]); known = true; return true } console.warn('porter: the people made ahead are laid out otherwise') }
+    const has = aheadFits && typeof who === 'string' && !lost.has(who) && Object.hasOwn(index.people, who) ? index.people[who] : null
+    // (made with nothing said of them but who they are: one with more said is made as they are now)
+    if (!has || has[1].some((r) => r !== 'avatar\u0000drawn' && r !== 'avatar\u0000person' && !(r.startsWith('avatar\u0000') && t.avatar[r.slice(7)] === undefined))) return false
+    coming.set(key, true)
+    ahead.ask(who).then((all) => { unpacking.push([key, unpackPerson(all, part.pk), part, null]) }, () => { lost.add(who); coming.delete(key) })
+    return true
+  }
+  // (who stands near but is not in sight yet is read before they are)
+  function personEarly(t, mod, part, at) {
+    if (!ahead?.index || !aheadFits || (frameNo & 7) || coming.size > 3) return
+    const a = t.at
+    if (!a || typeof a[0] === 'object' || Math.hypot(a[1] - at[0], a[3] - at[2]) > 45) return
+    const key = keyOf('avatar', t, readsOf.get('avatar')), m = meshes.get(key)
+    if (m) m.used = frameNo; else if (m === undefined && !failed.has(key)) personRead(t, key, mod, part)
+  }
+  const waitedFor = new Map() // key -> since when someone in sight waits for their file
+  function unpackOn(n) {
+    const until = n + (hurry || idle ? 8 : 3)
+    while (unpacking.length && performance.now() < until) {
+      // (first whoever has nothing yet to be seen by)
+      const at = Math.max(0, unpacking.findIndex((u) => !u[3])), u = unpacking[at], [key, how, part, early] = u
+      try {
+        const { done, value } = how.next()
+        if (!done && !value) continue
+        if (!done) { // their coarser makings
+          u[3] = personLaid(key, value, part)
+          if (costly) console.log(`porter made avatar from its file, in sight without for ${Math.round(waitedFor.has(key) ? performance.now() - waitedFor.get(key) : 0)} ms`)
+          waitedFor.delete(key); return
+        }
+        personLaid(key, value, part, early); filesRead++
+      } catch (e) { report('avatar', 'file: ' + e.message); failed.add(key) }
+      unpacking.splice(at, 1); coming.delete(key)
+      return // (one is laid on the card in a picture)
+    }
+  }
   function personFor(t, key, mod, part) {
+    if (personRead(t, key, mod, part)) { if (costly && !waitedFor.has(key)) waitedFor.set(key, performance.now()); missing++; return undefined }
     // (a thread not up within a few seconds of play is not waited for: who is needed now is made here, one now and then)
     const makers = able && !(apart.up === false && !idle && performance.now() - apart.since > 8000) ? able : null
     if (makers && (making.has(key) || (!known && making.size))) return undefined // (the first tells what a making reads)
@@ -1422,12 +1454,12 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
         const n = instancesOf(mod, t)
         if (!n) continue
         if (name === 'avatar' && !artSees && me && t.player === me && within(t, at)) continue
-        if (name === 'avatar' && unseen(t)) { later.push([name, mod, t, part]); continue }
+        if (name === 'avatar' && unseen(t)) { personEarly(t, mod, part, at); later.push([name, mod, t, part]); continue }
         let m
         if (part.vertexCount) m = { count: part.vertexCount, buf: null }
         else {
           const lod = lodOf(t, mod, part)
-          if (lod < 0) continue
+          if (lod < 0) { if (name === 'avatar') personEarly(t, mod, part, at); continue }
           meshFar = a && typeof a[0] !== 'object' && ring < 1e5 ? Math.hypot(a[1] - at[0], a[3] - at[2]) - (t.size ? Math.max(t.size[0], t.size[2]) / 2 : 0) : 0
           m = meshFor(name, mod, t, part, lod); meshFar = 0; if (!m) { if (m === undefined) missing++; continue }
           if (m.patches && !flat && n === 1 && !part.blend && !RIGS.size && !mod.modelRig && t.at && typeof t.at[0] !== 'object') {
@@ -1452,7 +1484,8 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
     }
     // (who is out of sight is made ready meanwhile, one a frame, so none waits to be made as they come into it)
     // (and after one is made, some pictures go by free of it: a making takes many pictures' time)
-    unmade = builtNow > 0 || making.size > 0 || missing > 0 || !!thinning
+    unmade = builtNow > 0 || making.size > 0 || coming.size > 0 || missing > 0 || !!thinning
+    unpackOn(performance.now())
     if (performance.now() >= restTill) for (const [name, mod, t, part] of later) { const t0 = performance.now(); meshFor(name, mod, t, part); if (making.size > 2) break; if (builtNow) { unmade = true; if (!hurry || phone) restTill = performance.now() + (performance.now() - t0) * 3; break } }
     if (landPart && land3) for (const m of land3.gather(space, at, sides, fw, landPart.aired ? seenTo : Infinity, phone && (eased || (!hurry && !idle)) ? Math.max(0.5, spentTill - performance.now()) : null)) { const first = inst.n / 2; pushInst(0xffffffff, 0); opaque.push([landPart, m, first, 1]) }
     else if (landPart && land?.column) {
@@ -1567,7 +1600,7 @@ export async function createRenderer(canvasEl, { mods, libs = [], data = {}, imp
   const kept = () => [...meshes].map(([k, m]) => [k.slice(0, 300), m ? m.count : 0])
   const solidBytes = () => { let n = 0; for (const a of solidTris.values()) n += a?.byteLength || 0; return n }
   // (while the cover is up: everyone there is made at once, one a picture; made: none is left to make)
-  return { get people() { return `people ${able ? apart.state : apart?.state || 'here'}, ${madeHere} here, ${making.size} making${apart?.said ? '\n' + apart.said : ''}` }, set costly(v) { costly = v }, set idle(v) { idle = v }, set hurry(v) { hurry = v }, set calm(v) { eased = v }, get shading() { return laterBusy }, get made() { return allIn && !pressing && !(landPart && land3?.waiting) && (able ? !missing && !thinning : !unmade) }, get later() { return [later.size, shadeWanted.size, laterBusy, pressing, frameNo] }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
+  return { get people() { return `people ${able ? apart.state : apart?.state || 'here'}, ${filesRead} read, ${madeHere} here, ${making.size + coming.size} coming${apart?.said ? '\n' + apart.said : ''}` }, set costly(v) { costly = v }, set idle(v) { idle = v }, set hurry(v) { hurry = v }, set calm(v) { eased = v }, get shading() { return laterBusy }, get made() { return allIn && !pressing && !(landPart && land3?.waiting) && (able ? !missing && !thinning : !unmade) }, get later() { return [later.size, shadeWanted.size, laterBusy, pressing, frameNo] }, frame, rayAt, unpointed, stats, problems, device, kept, readsOf, solidBytes }
 }
 
 function num(v) { return typeof v === 'number' ? v : typeof v === 'boolean' ? +v : Number(v) || 0 }

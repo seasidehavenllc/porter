@@ -20,7 +20,8 @@ const mask = (t) => String(t).slice(0, 420).replace(/(?:unresolved [\w ]+|undecl
 const T = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.png': 'image/png', '.css': 'text/css' }
 const srv = http.createServer((q, r) => { const f = path.join(dir, path.normalize(decodeURIComponent(q.url.split('?')[0])).replace(/\/$/, '/index.html')); fs.readFile(f, (e, d) => { r.writeHead(e ? 404 : 200, { 'content-type': T[path.extname(f)] || 'application/octet-stream' }); r.end(e ? '' : d) }) })
 await new Promise((ok) => srv.listen(0, ok))
-const b = await chromium.launch({ ...(process.env.CHROME ? { channel: 'chrome' } : {}), args: ['--no-sandbox', '--enable-unsafe-webgpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--enable-features=Vulkan', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader'] })
+// (which way of showing a picture without a card lasts differs from machine to machine)
+const b = await chromium.launch({ ...(process.env.CHROME ? { channel: 'chrome' } : {}), args: ['--no-sandbox', '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader', ...(process.env.GITHUB_ACTIONS ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--use-angle=vulkan', '--disable-vulkan-surface'])] })
 const p = await b.newPage({ viewport: { width: 320, height: 180 } }), said = new Set()
 // where a page's error was thrown: that stretch of the built page, its names masked
 const place = (stack) => (String(stack).match(/https?:\/\/[^\s)]+:\d+:\d+/g) || []).slice(0, 3).map((u) => { const m = /\/([^/?]+\.js)[^:]*:(\d+):(\d+)$/.exec(u), f = m && [path.join(dir, 'assets', m[1]), path.join(dir, m[1])].find((x) => fs.existsSync(x)); return f ? ' <= ' + mask((fs.readFileSync(f, 'utf8').split('\n')[m[2] - 1] || '').slice(Math.max(0, m[3] - 70), +m[3] + 50).replace(/(["'`])(?:(?!\1).)*\1/g, "''")) : '' }).join('')

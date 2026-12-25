@@ -117,7 +117,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       const dir = path.join(tmp, g), out = path.join(tmp, g + '-out')
       if (!fs.existsSync(dir)) continue
       await models(dir, g).catch(() => {})
-      const r = await child(['node_modules/vite/bin/vite.js', 'build', '--config', 'web/vite.config.js'], { GAME: dir, OUT: out }, 90000)
+      const r = await child(['node_modules/vite/bin/vite.js', 'build', '--config', 'web/vite.config.js'], { GAME: dir, OUT: out, PORTER_NOAHEAD: '1' }, 90000)
       if (r.code !== 0) { built.push([g, 'did not build']); continue }
       while (going.size >= 2) await Promise.race(going)
       const one = child(['src/survey-see.js', dir, out], {}, 170000).then((s) => {
